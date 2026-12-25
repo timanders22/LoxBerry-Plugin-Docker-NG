@@ -2,7 +2,7 @@
 /**
  * Docker NG - Bedienoberflaeche
  *
- * Fuenf Reiter: Einstellungen | MQTT | Einbindung in Loxone | Test | Logdateien
+ * Sechs Reiter: Einstellungen | Schaubild | MQTT | Einbindung in Loxone | Test | Logdateien
  *
  * Bis 1.2.4 stand hier: "Kein MQTT-Reiter: Docker NG fuehrt keinen Dienst, der
  * zyklisch veroeffentlichen koennte." Die AUSSAGE stimmte - der Weg war
@@ -21,6 +21,9 @@
  * Variablen setzt und es sonst zu Namenskollisionen kommt.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('neustart_erlaubt' => 1, 'tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1,
+    'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1, 'wache' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 /* Die Bibliothek liegt unter webfrontend/html/, weil der Loxone-Endpunkt sie
@@ -153,6 +156,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
  * daraufhin nicht mehr. Mein erster Gedanke war, der Pruefstand messe falsch -
  * er hatte recht.
  */
+$dk_sb = require __DIR__ . '/schaubild_linie.php';
+function dk_schaubild_felder() { return '<input data-role="none" type="hidden" name="fmt" value="' . dk_e(dk_formtoken()) . '"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild">'; }
+if ($_SERVER['REQUEST_METHOD'] === 'GET') { schaubild_abruf($dk_sb, dk_schaubild_felder()); }
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($dk_sb_ok, $dk_sb_satz) = schaubild_absenden($dk_sb, $_POST);
+    dk_weiter('schaubild', $dk_sb_ok ? array('meldung' => dk_e($dk_sb_satz)) : array('fehler' => array(dk_e($dk_sb_satz))));
+}
 $dk_flash = ($_SERVER['REQUEST_METHOD'] === 'GET') ? dk_flash_lesen() : array();
 if ($dk_flash) {
     if (!empty($dk_flash['meldung'])) { $dk_meldung = (string) $dk_flash['meldung']; }
@@ -178,7 +188,7 @@ if (isset($_GET['clog']) && dk_name_gueltig($_GET['clog'])) {
 /* Die Reiterliste steht GENAU EINMAL - ausgeschrieben, nicht gerechnet.
  * Leiste, Bereiche und diese Positivliste muessen dieselben Namen tragen;
  * die Kongruenzprobe im Reiter Test zaehlt das nach. */
-$dk_reiter = array('tab-settings', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
+$dk_reiter = array('tab-settings', 'tab-schaubild', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
 $dk_tab = 'tab-settings';
 if (isset($_POST['activetab']) && in_array((string) $_POST['activetab'], $dk_reiter, true)) {
     $dk_tab = (string) $_POST['activetab'];
@@ -226,7 +236,7 @@ if (sicherung_lade_eingang($_POST) !== '') {
         dk_weiter($dk_lreiter, array('fehler' => array(dk_e(sicherung_t('K_LADE_HAKEN_FEHLT', $dk_lb)))));
     }
     $dk_ld = dk_lade_roh();
-    $dk_lv = dk_config();
+    $dk_lv = dk_lade_verwendet();
     $dk_un = array();
     if ($dk_ld !== null) {
         list($dk_lneu, $dk_un) = sicherung_lade_uebernehmen_stand($dk_ld, $dk_lv, sicherung_lade_beanstandungen($dk_lb, $dk_ld, $dk_lv));
@@ -495,7 +505,7 @@ if (isset($_POST['neustart_container'])) {
     $dk_nsr = dk_befehl_neustart($dk_nsn, 'oberflaeche');
     dk_weiter('settings', $dk_nsr['ok']
         ? array('meldung' => sprintf(dk_t('BEFEHL.M_NEUSTART_OK'), $dk_nsn))
-        : array('fehler' => array(dk_e(sprintf(dk_t('BEFEHL.M_NEUSTART_FEHL'), $dk_nsr['grund'])))));
+        : array('fehler' => array(dk_e(sprintf(dk_t('BEFEHL.M_NEUSTART_FEHL'), dk_befehl_grund($dk_nsr['grund']))))));
 }
 
 /* ---------------- Minutentakt von Hand ausloesen ----------------
@@ -931,7 +941,14 @@ if (class_exists('LBWeb', false)) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; max-height: 420px; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
-.sm-knopfreihe form { margin: 0; display: flex; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn {
     flex: 0 0 auto; min-width: 250px; text-align: center; display: inline-flex;
     align-items: center; justify-content: center; line-height: 1.25;
@@ -1063,6 +1080,7 @@ dk_lade_melden($dk_lade); ?>
 
 <div class="sm-tabs">
 	<a class="sm-tab<?= $dk_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings" href="index.php?form=settings"><?= dk_e(dk_t('REITER.EINSTELLUNGEN')) ?></a>
+	<a class="sm-tab<?= $dk_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild" href="index.php?form=schaubild"><?= dk_e(dk_t('SCHAUBILD.REITER')) ?></a>
 	<a class="sm-tab<?= $dk_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-ziel="tab-mqtt"     href="index.php?form=mqtt"><?= dk_e(dk_t('REITER.MQTT')) ?></a>
 	<a class="sm-tab<?= $dk_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-ziel="tab-loxone"   href="index.php?form=loxone"><?= dk_e(dk_t('REITER.LOXONE')) ?></a>
 	<a class="sm-tab<?= $dk_tab === 'tab-test' ? ' sm-active' : '' ?>" data-ziel="tab-test"     href="index.php?form=test"><?= dk_e(dk_t('REITER.TEST')) ?></a>
@@ -1422,6 +1440,12 @@ foreach ($dk_fehlende as $dk_fn) { ?>
     <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="dk_zurueck" value="1"><?= dk_t('EINST.K_ZURUECK') ?></button>
   </form>
 </div>
+</div>
+
+<!-- ======================= Schaubild ======================= -->
+<div class="sm-seite<?= $dk_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= dk_e(dk_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($dk_sb, dk_schaubild_felder()) ?>
 </div>
 
 <!-- ======================= MQTT ======================= -->
@@ -2218,11 +2242,17 @@ if (@is_dir($dk_cronwurzel)) {
 	<td class="sm-an">&#10003; <?= dk_e($dk_crondateien[0]) ?></td>
 <?php } ?>
 </tr>
+<?php list($dk_est, $dk_etext) = dk_pruef_entfernen(); ?>
+<tr><td><?= dk_e(dk_t('TEST.F_ENTFERNEN')) ?></td>
+	<td<?= $dk_est === 1 ? ' class="sm-an"' : ($dk_est === 0 ? ' class="sm-aus"' : '') ?>><?= $dk_est === 1 ? '&#10003; ' : ($dk_est === 0 ? '&#10007; ' : '&mdash; ') ?><?= dk_e($dk_etext) ?></td></tr>
 <?php /* Nr. 36 b: die Ansage (Ausgabeart, Erreichbarkeit, letzte Ansage). */
 // D22 (1.3.19): die Erreichbarkeit nur bei ausdruecklich angefordertem Reiter Test (?form=test).
 list($dk_ast, $dk_atext) = dk_pruefe_ansage($dk_cfg, $dk_tab === 'tab-test'); ?>
 <tr><td><?= dk_e(dk_t('DURCHSAGE.PRUEF')) ?></td>
 	<td<?= $dk_ast === 1 ? ' class="sm-an"' : ($dk_ast === 0 ? ' class="sm-aus"' : '') ?>><?= $dk_ast === 1 ? '&#10003; ' : ($dk_ast === 0 ? '&#10007; ' : '&mdash; ') ?><?= $dk_atext ?></td></tr>
+<?php list($dk_sbst, $dk_sbtext) = schaubild_pruefzeile($dk_sb); ?>
+<tr><td><?= dk_e(dk_t('SCHAUBILD.PRUEFUNG')) ?></td>
+	<td class="<?= $dk_sbst ? 'sm-an' : 'sm-aus' ?>"><?= $dk_sbst ? '&#10003; ' : '&#10007; ' ?><?= dk_e($dk_sbtext) ?></td></tr>
 <?php
 $dk_testtabelle = ob_get_contents();
 ob_end_flush();
@@ -2426,6 +2456,7 @@ if ($dk_vorgangerr) { ?>
 	zeige(<?= json_encode($dk_tab) ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 
 <?php
 if (class_exists('LBWeb', false)) { LBWeb::lbfooter(); }

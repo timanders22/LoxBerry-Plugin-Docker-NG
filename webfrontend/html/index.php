@@ -15,6 +15,8 @@
  * Angriffsflaeche ohne Gegenwert - geschaltet wird in Portainer.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('wache' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 require_once __DIR__ . '/dk_lib.php';
 

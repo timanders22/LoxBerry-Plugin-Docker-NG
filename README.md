@@ -3,9 +3,20 @@
 Richtet **Docker** und **Portainer** auf dem LoxBerry ein und meldet den
 Containerzustand an Loxone.
 
-> **Fassung 1.3.35 — auf einem LoxBerry mit Debian trixie gebaut, läuft ab PHP 7.4.**
+> **Fassung 1.3.36 — auf einem LoxBerry mit Debian trixie gebaut, läuft ab PHP 7.4.**
 > Nicht geprüft ist das Verhalten auf älteren LoxBerry-Ständen; deshalb
 > `LB_MINIMUM=3.0.0`.
+
+## Neu in 1.3.36
+
+- **Neuer Reiter „Schaubild“:** Er zeigt jeden Container mit Zustand, Laufzeit und Neustartzähler, die Neustarts der laufenden Stunde und den Speicherplatz. Die Grenzen für Neustartschleife und Speicherplatz lassen sich dort einstellen. Ein Container lässt sich dort nach einer Rückfrage neu starten; das ist ab Werk gesperrt. Der Probelauf zeigt, was geschähe, und darunter stehen die letzten 20 Befehle. Der Minutentakt legt dafür den Stand je Container in seiner Zustandsdatei ab.
+- Reiter *Test*: Eine neue Zeile prüft, ob das Entfernungsskript des Plugins noch da ist. LoxBerry löscht es mit, wenn ein Plugin mit dem Namen `docker` entfernt wird; dann hilft es, Docker NG in derselben Fassung noch einmal zu installieren.
+- **Berichtigt – ungültige Angaben zur Sprachausgabe:** Steht in der Konfigurationsdatei ein ungültiger Wert (etwa der Port 0 nach einer Bearbeitung von Hand), gilt die Ansage als ausgeschaltet. Bisher arbeitete das Plugin mit dem ungültigen Wert weiter. Der gelbe Kasten über den Reitern nennt das Feld und den Stand, der wirklich gilt.
+- **Berichtigt – Entfernen eines anderen Plugins:** LoxBerry ruft beim Entfernen eines Plugins auch die Entfernungsskripte der Plugins auf, deren Name gleich beginnt. Dieses Plugin prüft jetzt, ob es selbst gemeint ist, und tut sonst nichts.
+- Die Gründe, aus denen ein Neustart abgelehnt wird, stehen in der englischen Oberfläche jetzt auf Englisch.
+- Beschriftungen sind mit ihrem Eingabefeld verbunden: Ein Klick auf den Text setzt den Cursor in das Feld, und ein Vorleseprogramm nennt es.
+- Kommt ein Eingabewert als Liste statt als Text, antwortet das Plugin mit „400“ und einer Erklärung statt mit einer PHP-Meldung.
+- Reiter *Test*: Ist ein Eintrag der Sprachausgabe ungültig, nennt die Prüfzeile ihn samt Grund. Bisher stand dort nur, dass die Ansage aus ist.
 
 ## Neu in 1.3.35
 

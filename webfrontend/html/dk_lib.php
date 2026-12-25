@@ -63,6 +63,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * 12.11.2026, Umbau dieser Linie 18.11.2026). Einstellungen sichern und zurueckspielen laufen darueber; diese Linie
  * uebergibt nur dk_sicherung_beschreibung(). Liegt neben dieser Datei und schuetzt sich gegen doppeltes Laden. */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.3.33, Regeln/07)
 
 function dk_paths()
@@ -208,6 +209,7 @@ function dk_vorgaben()
         'tts'              => ansage_vorgaben('aus'),
         // 1.3.33: Statusmeldungen an SignalBot (gemeinsames Modul meldung.php), ab Werk aus
         'meldung'          => meld_vorgaben(dk_meld_anlaesse(), dk_meld_haken_vorgabe()),
+        'schaubild'        => schaubild_vorgaben(),
         /* Seit 1.3.19 (Entwurf 2.8). endpunkt_ein: der HTTP-Endpunkt (alter Weg) antwortet nur mit 1 - ab Werk 0,
          * eine Bestandsanlage bekommt beim Update 1 (dk_uebergang(), postupgrade.sh). befehle_mqtt_ein: Befehle aus
          * Loxone ueber die Befehlsbruecke annehmen; befehle_mqtt_steuern: der zweite Haken fuer den eingreifenden
@@ -310,12 +312,30 @@ function dk_lade_roh()
     return is_array($d) ? $d : null;
 }
 
+/** Der verwendete Stand mit dem Sprachblock, wie er im Betrieb gilt (ein ungueltiger als 'aus'). */
+function dk_lade_verwendet($cfg = null)
+{
+    if (!is_array($cfg)) { $cfg = dk_config(); }
+    if (is_array($cfg) && array_key_exists('tts', $cfg)) { $cfg['tts'] = dk_tts($cfg); }
+    return $cfg;
+}
+
+/** Reiter Test: liegt das Entfernungsskript noch unter data/system/uninstall? array(1 ja | 0 fehlt | -1 nicht feststellbar, Satz). */
+function dk_pruef_entfernen($home = null)
+{
+    $o = ($home === null ? dirname(dirname(dirname(dk_paths()['general']))) : (string) $home) . '/data/system/uninstall';
+    $f = $o . '/dockerng';
+    if (is_file($f)) { return array(1, sprintf(dk_t('TEST.A_ENTFERNEN_OK'), $f)); }
+    if (!@is_dir($o) || !@is_readable($o)) { return array(-1, sprintf(dk_t('TEST.A_ENTFERNEN_UNLESBAR'), $o)); }
+    return array(0, sprintf(dk_t('TEST.A_ENTFERNEN_FEHLT'), $f));
+}
+
 /** Die Lade-Beanstandungen: rohe Dateiwerte gegen den verwendeten Stand ($cfg, sonst dk_config()). */
 function dk_lade_beanstandungen($cfg = null)
 {
     $d = dk_lade_roh();
     if ($d === null) { return array(); }
-    return sicherung_lade_beanstandungen(dk_sicherung_beschreibung(), $d, is_array($cfg) ? $cfg : dk_config());
+    return sicherung_lade_beanstandungen(dk_sicherung_beschreibung(), $d, dk_lade_verwendet($cfg));
 }
 
 /** Vor dem Schreiben: jedes beanstandete Feld, das $cfg nicht geaendert hat, bekommt seinen Dateiwert zurueck.
@@ -327,7 +347,7 @@ function dk_lade_behalten(array $cfg)
     $drin = true;
     $d = dk_lade_roh();
     if ($d !== null) {
-        $v = dk_config();
+        $v = dk_lade_verwendet();
         list($cfg, ) = sicherung_lade_behalten($cfg, $d, $v, sicherung_lade_beanstandungen(dk_sicherung_beschreibung(), $d, $v));
     }
     $drin = false;
@@ -2304,8 +2324,8 @@ function dk_ansage_schluessel()
 function dk_tts($cfg = null)
 {
     $cfg = is_array($cfg) ? $cfg : dk_config();
-    list($t) = ansage_vervollstaendigen(isset($cfg['tts']) && is_array($cfg['tts']) ? $cfg['tts'] : array(), 'aus');
-    return $t;
+    list($t) = ansage_unbekannte_verwerfen(isset($cfg['tts']) && is_array($cfg['tts']) ? $cfg['tts'] : array());
+    return ansage_block_oder_aus($t, dk_ansage_modi());
 }
 
 /** Ist eine Ausgabeart gewaehlt? */
@@ -2498,6 +2518,10 @@ function dk_takt()
     dk_details(true);
     $z = dk_zaehlung();
     $neu['ok'] = $ok ? 1 : 0;
+    // Stand je Container fuer den Reiter Schaubild; er fragt Docker nicht selbst.
+    $neu['container'] = array();
+    $felder = array_flip(array('name', 'image', 'zustand', 'laeuft', 'ausfall', 'gesund', 'ports', 'lb_ordner', 'autostart', 'neustarts', 'seit', 'endecode', 'oom'));
+    foreach ($z['liste'] as $c) { $neu['container'][] = array_intersect_key($c, $felder); }
 
     /* ---- Neustartschleifen ----
      * Der RestartCount von Docker ist ein Lebenszeitzaehler. Brauchbar ist nur
@@ -2944,7 +2968,7 @@ function dk_flash_lesen()
  */
 function dk_weiter($reiter, $meldung = array(), $anhang = '')
 {
-    $erlaubt = array('settings', 'mqtt', 'loxone', 'test', 'log');
+    $erlaubt = array('settings', 'schaubild', 'mqtt', 'loxone', 'test', 'log');
     if (!in_array($reiter, $erlaubt, true)) { $reiter = 'settings'; }
     if ($meldung) {
         $meldung['zeit'] = time();
@@ -4285,6 +4309,7 @@ function dk_sicherung_beschreibung()
         });
     foreach ($behalten as $k) { $schluessel[$k]['fehlt'] = 'behalten'; }
     $schluessel['meldung'] = meld_sicherung_knoten(dk_meld_anlaesse(), dk_meld_k());     // 1.3.33: fehlt -> behalten
+    $schluessel['schaubild'] = schaubild_sicherung_knoten(array('t' => 'dk_t'));
     return array(
         'kennzeichen' => 'LoxBerry-Plugin-Docker-NG',
         // 1.3.9 bis 1.3.28: "Docker NG" (Leerzeichen, keine Namensform des Moduls)
@@ -5239,6 +5264,29 @@ function dk_neustart_schutz(array $c, array $schutzports)
         return 'ist ein MQTT-Broker (Abbild)';
     }
     return '';
+}
+
+/** Der feste Grund aus dk_befehl_neustart() in der Sprache der Oberflaeche. */
+function dk_befehl_grund($grund)
+{
+    $l = array(
+        'G_NAME' => 'Name ungueltig',
+        'G_FREIGABE' => 'Steuerfreigabe aus',
+        'G_LISTE' => '%s nicht freigegeben (Neustartliste)',
+        'G_WACHLISTE' => '%s nicht auf der Wachliste',
+        'G_EIGENER' => '%s ist der eigene Portainer',
+        'G_FEHLT' => '%s nicht vorhanden',
+        'G_PLUGIN' => '%s gehoert Docker NG',
+        'G_SPERRE' => '%s gesperrt noch %s min',
+        'G_KEIN_DOCKER' => 'kein Docker',
+        'G_STUMM' => 'Docker antwortet nicht',
+        'G_PORTAINER' => 'eigener Portainer nicht pruefbar',
+        'G_GESCHEITERT' => '%s gescheitert (Rueckgabe %s)',
+    );
+    foreach ($l as $k => $m) {
+        if (preg_match('/^' . str_replace('%s', '(.+)', preg_quote($m, '/')) . '\z/', (string) $grund, $t)) { return vsprintf(dk_t('BEFEHL.' . $k), array_slice($t, 1)); }
+    }
+    return (string) $grund;
 }
 
 /**
