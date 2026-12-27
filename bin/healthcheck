@@ -1,77 +1,39 @@
 #!/usr/bin/env php
 <?php
-/**
- * Docker NG - Anschluss an den LoxBerry-Healthcheck
- *
- * Seit LoxBerry 2.2 ruft sbin/healthcheck.pl eine ausfuehrbare Datei
- * bin/healthcheck des Plugins auf - einmal mit 'title', einmal mit 'check'.
- * Der Installer legt bin/ rekursiv mit 755 an, diese Datei ist damit von
- * selbst ausfuehrbar.
- *
- * Antwort: JSON mit desc, status, result. Der Status folgt der Skala von
- * LoxBerry:  3 = Fehler (rot), 4 = Warnung (gelb), 5 = in Ordnung (gruen),
- * 6 = Hinweis (blau). Leer oder 0 = unbekannt (grau).
- *
- * WARUM DAS HIER STEHT
- * Wenn der Webserver den Docker-Socket nicht erreicht - laut README der
- * Regelfall nach jeder frischen Installation -, stand der Klartext dazu bis
- * 1.2.4 ausschliesslich auf der Plugin-Seite. Wer sie nicht oeffnet, sah auf
- * der LoxBerry-Startseite ein unauffaelliges Symbol. Genau der Anwender, bei
- * dem die Einrichtung an dieser Stelle haengt, hatte also keinen Weg, es zu
- * erfahren.
- *
- * NEBENEFFEKT OHNE ZUSATZARBEIT: healthcheck.pl veroeffentlicht das Ergebnis
- * zusaetzlich retained nach MQTT unter <rechnername>/healthcheck/<titel>.
- *
- * Der Healthcheck laeuft cron.daily und cron.reboot sowie auf Knopfdruck. Er
- * ist keine Sekundenueberwachung - dafuer ist der Minutentakt da.
- */
-
+/* Einstieg fuer den LoxBerry-Healthcheck, in allen Linien byte-gleich (Stamm: Werkzeuge/gemeinsam/healthcheck).
+ * Linieneigen ist nur gesund_linie.php daneben; alles Weitere steht in gesund.php. */
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
+ini_set('log_errors', '0');
+ob_start();
 
-$dk_lib = '';
-foreach (array(
-    dirname(dirname(dirname(__DIR__))) . '/webfrontend/html/plugins/' . basename(__DIR__) . '/dk_lib.php',
-    dirname(dirname(__DIR__)) . '/webfrontend/html/plugins/' . basename(__DIR__) . '/dk_lib.php',
-    dirname(__DIR__) . '/webfrontend/html/dk_lib.php',
-) as $k) {
-    if (is_file($k)) { $dk_lib = $k; break; }
+$gesund_plugin = basename(__DIR__);
+$gesund_wurzel = basename(dirname(__DIR__)) === 'plugins' ? dirname(dirname(dirname(__DIR__))) : '';
+$gesund_modul = '';
+foreach ($gesund_wurzel !== ''
+        ? array($gesund_wurzel . '/webfrontend/html/plugins/' . $gesund_plugin,
+                $gesund_wurzel . '/webfrontend/htmlauth/plugins/' . $gesund_plugin, __DIR__)
+        : array(dirname(__DIR__) . '/webfrontend/html', dirname(__DIR__) . '/webfrontend/htmlauth', __DIR__) as $gesund_ort) {
+    if (is_file($gesund_ort . '/gesund.php')) {
+        $gesund_modul = $gesund_ort . '/gesund.php';
+        break;
+    }
 }
-
-$dk_was = isset($argv[1]) ? strtolower((string) $argv[1]) : 'check';
-
-if ($dk_was === 'title') {
-    echo "Docker NG\n";
+if ($gesund_modul === '') {
+    $gesund_marke = $gesund_wurzel . '/data/plugins/' . $gesund_plugin . '.upgrade_laeuft';
+    $gesund_seit = $gesund_wurzel !== '' && is_file($gesund_marke) ? trim((string) file_get_contents($gesund_marke)) : '';
+    $gesund_seit = preg_match('/^[0-9]{1,12}\z/', $gesund_seit) ? time() - (int) $gesund_seit : -1;
+    $gesund_update = $gesund_seit >= 0 && $gesund_seit < 3600;
+    ob_end_clean();
+    echo json_encode(array('desc' => $gesund_plugin, 'status' => $gesund_update ? 6 : 3, 'result' => $gesund_update
+        ? 'Das Plugin wird gerade aktualisiert. / The plugin is being updated.'
+        : $gesund_plugin . ': Das Plugin ist unvollständig installiert (gesund.php fehlt). / The plugin is not completely installed.'), JSON_UNESCAPED_UNICODE) . "\n";
     exit(0);
 }
+require_once $gesund_modul;
 
-if ($dk_lib === '') {
-    // Fail closed, und mit Begruendung. Ein grauer Punkt ohne Text laesst den
-    // Anwender suchen, was er falsch gemacht hat.
-    echo json_encode(array(
-        'desc'   => 'Docker NG',
-        'status' => 3,
-        'result' => 'Die Bibliothek dk_lib.php wurde nicht gefunden - das Plugin ist unvollstaendig installiert.',
-    )) . "\n";
-    exit(0);
+$gesund = gesund_beginn(__DIR__, isset($argv[1]) ? (string) $argv[1] : 'check');
+foreach ($gesund['laden'] as $gesund_datei) {
+    require_once $gesund_datei;
 }
-require_once $dk_lib;
-
-dk_zeitgrenze(20);                 // Frist fuer docker-Aufrufe (C3)
-$b = dk_befund();
-
-/* Laeuft der Minutentakt? Das beantwortet seit 1.3.9 dk_befund() selbst,
- * mit derselben Grenze wie Endpunkt und Reiter Test (dk_takt_grenze, der
- * dreifache Takt, C4). Bis dahin rechnete diese Datei mit eigenen 300 s und
- * haengte den Satz an einen Befund, der "In Ordnung" sagen konnte. */
-$status = (int) $b['schwere'];
-$text   = (string) $b['text'];
-
-echo json_encode(array(
-    'desc'    => 'Docker NG',
-    'status'  => $status,
-    'result'  => $text,
-    'logfile' => dk_paths()['log'],
-), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
-exit(0);
+gesund_ende($gesund);

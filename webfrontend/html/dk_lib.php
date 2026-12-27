@@ -65,6 +65,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.3.33, Regeln/07)
+require_once __DIR__ . '/gesund.php';
 
 function dk_paths()
 {
@@ -1370,7 +1371,12 @@ function dk_wachliste()
 
 function dk_zaehlung($frisch = false)
 {
-    $alle = dk_container($frisch);
+    return dk_zaehlung_aus(dk_container($frisch));
+}
+
+/** Die Zaehlung ueber eine vorliegende Containerliste (Docker selbst oder der Stand aus zustand.json). */
+function dk_zaehlung_aus(array $alle)
+{
     $nach = array();
     foreach ($alle as $c) { $nach[$c['name']] = $c; }
 
@@ -1386,7 +1392,7 @@ function dk_zaehlung($frisch = false)
      * 'wache' traegt je Eintrag -1 (nicht vorhanden), 0 (da, laeuft nicht)
      * oder 1 (laeuft). */
     $wache = array(); $fehlt = 0; $wache_ausfall = 0;
-    foreach (dk_wachliste() as $name) {
+    foreach (dk_config()['wachliste'] ?: array_keys($nach) as $name) {
         if (!isset($nach[$name])) {
             $wache[$name] = -1;
             $fehlt++;
@@ -1555,7 +1561,7 @@ function dk_mqtt_lage()
     $aus['udpport'] = isset($d['Mqtt']['Udpinport']) ? (int) $d['Mqtt']['Udpinport'] : 0;
     // 'Gatewayautostart' ist der richtige Schluessel. 'Brokerhost' ist immer
     // gesetzt und beantwortet die Frage nicht.
-    $aus['autostart'] = !empty($d['Mqtt']['Gatewayautostart']);
+    $aus['autostart'] = gesund_autostart(isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : null);
     $aus['fassung'] = isset($d['Mqtt']['Gatewayversion'])
         ? (int) $d['Mqtt']['Gatewayversion'] : 0;
     return $aus;
@@ -2518,6 +2524,7 @@ function dk_takt()
     dk_details(true);
     $z = dk_zaehlung();
     $neu['ok'] = $ok ? 1 : 0;
+    $neu['gut'] = $ok ? $jetzt : (isset($alt['gut']) ? (int) $alt['gut'] : 0);   // letzte Antwort von Docker
     // Stand je Container fuer den Reiter Schaubild; er fragt Docker nicht selbst.
     $neu['container'] = array();
     $felder = array_flip(array('name', 'image', 'zustand', 'laeuft', 'ausfall', 'gesund', 'ports', 'lb_ordner', 'autostart', 'neustarts', 'seit', 'endecode', 'oom'));
@@ -2978,47 +2985,10 @@ function dk_weiter($reiter, $meldung = array(), $anhang = '')
     exit;
 }
 
-/**
- * Der Gesamtbefund in EINEM Satz - fuer das Benachrichtigungszentrum, den
- * LoxBerry-Healthcheck und den Reiter Test.
- *
- * Schwere nach der LoxBerry-Skala: 3 = Fehler, 4 = Warnung, 5 = in Ordnung.
- */
-function dk_befund()
+/** Befunde ueber Container und Speicherplatz aus einer Zaehlung - fuer dk_befund() und den Healthcheck. */
+function dk_container_befunde(array $z, $frisch)
 {
-    $cfg = dk_config();
-    if (dk_bin() === '') {
-        return array('kennung' => 'KEIN_DOCKER', 'schwere' => 3,
-                     'text' => dk_t('BEFUND.KEIN_DOCKER'));
-    }
-    list($ok, $grund, $grundtext) = dk_zustand();
-    if (!$ok) {
-        return array('kennung' => 'ZUGRIFF_' . $grund, 'schwere' => 3,
-                     'text' => $grundtext);
-    }
-    /* SEIT 1.3.9 (O5): der Befund folgt dem SCHLECHTESTEN Punkt, und der
-     * Minutentakt gehoert dazu. Bis 1.3.9 stand im Reiter Test "Laeuft der
-     * Minutentakt? noch nie gelaufen" und direkt darunter "Gesamtbefund: In
-     * Ordnung"; BEFUND.TAKT_NIE und TAKT_ALT kannte nur bin/healthcheck.
-     * Gesammelt wird in der Reihenfolge, gewaehlt wird die hoechste Schwere
-     * (kleinste Zahl); bei gleicher Schwere der erste Punkt. */
     $kand = array();
-    $alter = dk_zustand_alter();
-    $frisch = dk_takt_frisch();
-    if ($alter < 0) {
-        $kand[] = array('kennung' => 'TAKT_NIE', 'schwere' => 4, 'text' => dk_t('BEFUND.TAKT_NIE'));
-    } elseif (!$frisch) {
-        $kand[] = array('kennung' => 'TAKT_ALT', 'schwere' => 3,
-                        'text' => sprintf(dk_t('BEFUND.TAKT_ALT'), (int) round($alter / 60)));
-    }
-    /* D19/E2 (1.3.19): eine Upgrade-Marke, die laenger als eine Stunde (oder aus der Zukunft) liegt - der Takt
-     * laeuft trotzdem (cron/cron.01min), aber eine Aktualisierung ist offenbar nicht zu Ende gelaufen. */
-    list($dk_ml, $dk_mz, $dk_ma) = dk_marke_lage();
-    if ($dk_ml && ($dk_ma < 0 || $dk_ma >= 3600)) {
-        $kand[] = array('kennung' => 'TAKT_MARKE', 'schwere' => 4,
-                        'text' => sprintf(dk_t('BEFUND.TAKT_MARKE'), date('Y-m-d H:i:s', $dk_mz), dk_paths()['marke']));
-    }
-    $z = dk_zaehlung();
     if ($z['fehlt'] > 0) {
         $namen = array();
         foreach ($z['wache'] as $n => $w) { if ($w === -1) { $namen[] = $n; } }
@@ -3040,9 +3010,8 @@ function dk_befund()
      * Vor AUSFALL, weil ein solcher Container auch als Ausfall zaehlt (Exited 137) - bei gleicher Schwere sagt
      * der Befund so den Grund. */
     $dk_oom = array();
-    $dk_wl = dk_wachliste();
     foreach ($z['liste'] as $c) {
-        if (!empty($c['oom']) && empty($c['laeuft']) && in_array($c['name'], $dk_wl, true)) { $dk_oom[] = $c['name']; }
+        if (!empty($c['oom']) && empty($c['laeuft']) && isset($z['wache'][$c['name']])) { $dk_oom[] = $c['name']; }
     }
     if ($dk_oom) {
         $kand[] = array('kennung' => 'OOM:' . implode(',', $dk_oom), 'schwere' => 4,
@@ -3053,11 +3022,92 @@ function dk_befund()
                         'text' => sprintf(dk_t('BEFUND.AUSFALL'), $z['wache_ausfall']));
     }
     $zd = dk_zustandsdatei();
+    $grenze = (int) dk_config()['platz_grenze_mb'];
     $frei = ($frisch && isset($zd['platz']['frei_mb'])) ? (int) $zd['platz']['frei_mb'] : -1;
-    if ((int) $cfg['platz_grenze_mb'] > 0 && $frei >= 0 && $frei < (int) $cfg['platz_grenze_mb']) {
+    if ($grenze > 0 && $frei >= 0 && $frei < $grenze) {
         $kand[] = array('kennung' => 'PLATZ:' . $frei, 'schwere' => 4,
                         'text' => sprintf(dk_t('BEFUND.PLATZ'), $frei));
     }
+    return $kand;
+}
+
+/** Die Fakten fuer den Healthcheck (gesund.php), nur aus zustand.json; fragt Docker nicht und schreibt nichts. */
+function dk_gesund_lage()
+{
+    $cfg = dk_config(false);
+    $stand = dk_zustandsdatei() + array('ok' => 0, 'gut' => 0, 'befund' => '', 'container' => array());
+    $alter = dk_zustand_alter();
+    $grenze = dk_takt_grenze();
+    $z = dk_zaehlung_aus($stand['container']);
+    $b = array(gesund_b_alter('LAUF', $alter, $grenze));
+    $start = gesund_laufzeit();
+    $jung = $start >= 0 && $start <= 300;   // nach einem Neustart fahren die Container erst hoch
+    if (dk_takt_frisch()) {
+        if (!$stand['ok']) {
+            if (!$jung && time() - (int) $stand['gut'] > $grenze) {
+                $b[] = array(3, dk_t($stand['befund'] === 'KEIN_DOCKER' ? 'BEFUND.KEIN_DOCKER' : 'GESUND.DOCKER_STUMM'));
+            }
+        } else {
+            foreach (dk_container_befunde($z, true) as $k) {
+                if (strpos($k['kennung'], 'AUSFALL') === 0 || ($jung && !preg_match('/^(FEHLT|PLATZ):/', $k['kennung']))) { continue; }
+                $b[] = array(4, rtrim($k['text'], '.') . '.');
+            }
+            $steht = array();
+            foreach ($z['liste'] as $c) {
+                if (!$jung && $c['ausfall'] && !$c['oom'] && isset($z['wache'][$c['name']])) { $steht[] = $c['name']; }
+            }
+            $b[] = $steht ? array(4, sprintf(dk_t('GESUND.STEHT'), gesund_aufzaehlung($steht))) : null;
+        }
+    }
+    if (!$cfg['wachliste']) { $cfg['wachliste'] = array_keys($z['wache']); }
+    $mqtt = !empty($cfg['mqtt_aktiv']);
+    return array('bereit' => true, 'befunde' => $b,
+        'gut' => gesund_gut('LAUF', $alter, $stand['ok'] ? sprintf(dk_t('GESUND.LAEUFT'), $z['laeuft'], $z['gesamt']) : ''),
+        'mqtt' => $mqtt ? 'udp' : '', 'haken' => $mqtt && $cfg['wachliste'] ? dk_v2_soll($cfg) : null);
+}
+
+/**
+ * Der Gesamtbefund in EINEM Satz - fuer das Benachrichtigungszentrum und
+ * den Reiter Test.
+ *
+ * Schwere nach der LoxBerry-Skala: 3 = Fehler, 4 = Warnung, 5 = in Ordnung.
+ */
+function dk_befund()
+{
+    $cfg = dk_config();
+    if (dk_bin() === '') {
+        return array('kennung' => 'KEIN_DOCKER', 'schwere' => 3,
+                     'text' => dk_t('BEFUND.KEIN_DOCKER'));
+    }
+    list($ok, $grund, $grundtext) = dk_zustand();
+    if (!$ok) {
+        return array('kennung' => 'ZUGRIFF_' . $grund, 'schwere' => 3,
+                     'text' => $grundtext);
+    }
+    /* SEIT 1.3.9 (O5): der Befund folgt dem SCHLECHTESTEN Punkt, und der
+     * Minutentakt gehoert dazu. Bis 1.3.9 stand im Reiter Test "Laeuft der
+     * Minutentakt? noch nie gelaufen" und direkt darunter "Gesamtbefund: In
+     * Ordnung".
+     * Gesammelt wird in der Reihenfolge, gewaehlt wird die hoechste Schwere
+     * (kleinste Zahl); bei gleicher Schwere der erste Punkt. */
+    $kand = array();
+    $alter = dk_zustand_alter();
+    $frisch = dk_takt_frisch();
+    if ($alter < 0) {
+        $kand[] = array('kennung' => 'TAKT_NIE', 'schwere' => 4, 'text' => dk_t('BEFUND.TAKT_NIE'));
+    } elseif (!$frisch) {
+        $kand[] = array('kennung' => 'TAKT_ALT', 'schwere' => 3,
+                        'text' => sprintf(dk_t('BEFUND.TAKT_ALT'), (int) round($alter / 60)));
+    }
+    /* D19/E2 (1.3.19): eine Upgrade-Marke, die laenger als eine Stunde (oder aus der Zukunft) liegt - der Takt
+     * laeuft trotzdem (cron/cron.01min), aber eine Aktualisierung ist offenbar nicht zu Ende gelaufen. */
+    list($dk_ml, $dk_mz, $dk_ma) = dk_marke_lage();
+    if ($dk_ml && ($dk_ma < 0 || $dk_ma >= 3600)) {
+        $kand[] = array('kennung' => 'TAKT_MARKE', 'schwere' => 4,
+                        'text' => sprintf(dk_t('BEFUND.TAKT_MARKE'), date('Y-m-d H:i:s', $dk_mz), dk_paths()['marke']));
+    }
+    $z = dk_zaehlung();
+    $kand = array_merge($kand, dk_container_befunde($z, $frisch));
     if (!$kand) {
         return array('kennung' => 'OK', 'schwere' => 5,
                      'text' => sprintf(dk_t('BEFUND.OK'), $z['laeuft'], $z['gesamt']));
@@ -5031,38 +5081,6 @@ function dk_v2_haken($cfg = null)
     return $aus;
 }
 
-/**
- * Nachtwelle N5 (1.3.20): die angehakten Datenpunkte aus config/system/subscriptions.json des MQTT-Gateways V2
- * (Subscriptions[].Id je Thema, Noncached; Form wie Govee gv_mqtt_v2_haken_lage(), MGiSmart mg_v2_abos()). Rein.
- * Rueckgabe array(Thema => Noncached bool), null = keine JSON-Daten; ohne Liste in der Datei: leer (nichts angehakt).
- */
-function dk_v2_abos($daten)
-{
-    if (!is_array($daten)) { return null; }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) { $liste = $daten[$s]; break; }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) { continue; }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) { $id = trim($e[$k]); break; }
-        }
-        if ($id === '') { continue; }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k]) && is_scalar($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-                break;
-            }
-        }
-        $abo[$id] = !empty($abo[$id]) || $nc;
-    }
-    return $abo;
-}
-
 /** Nachtwelle N5 (1.3.20): eine Themenliste fuer die Pruefzeile kuerzen - hoechstens $n Eintraege, dann "... (+k)";
  *  leer "-". */
 function dk_v2_kurz(array $l, $n = 8)
@@ -5077,7 +5095,7 @@ function dk_v2_kurz(array $l, $n = 8)
  * Thema in den Abos, steht es in fehlt[]; braucht es "Noncached" und hat es nicht, steht es in ohne_nc[].
  * Traegt ein Datenpunkt ohne Noncached-Bedarf "Noncached", steht er in nc_zuviel[] und ist ein Fehler
  * (Hausform wie MGiSmart 1.1.28 mg_v2_haken_abgleich(), Vereinheitlichung 29.10.2026). Je Eintrag $soll:
- * array(thema voll, noncached bool).
+ * die Form von gesund_haken_abgleich(): thema, name, noncached.
  * Rueckgabe array(ok bool, fehlt[], ohne_nc[], angehakt, soll, davon Noncached, nc_zuviel[]).
  */
 function dk_v2_abgleich(array $soll, array $abo)
@@ -5090,22 +5108,23 @@ function dk_v2_abgleich(array $soll, array $abo)
     $nc = 0;
     foreach ($soll as $e) {
         $n++;
-        if ($e[1]) { $nc++; }
-        if (!array_key_exists($e[0], $abo)) { $fehlt[] = $e[0]; continue; }
+        $t = $e['thema'];
+        if ($e['noncached']) { $nc++; }
+        if (!array_key_exists($t, $abo)) { $fehlt[] = $t; continue; }
         $da++;
-        if ($e[1] && !$abo[$e[0]]) { $ohne[] = $e[0]; }
-        elseif (!$e[1] && $abo[$e[0]]) { $zuviel[] = $e[0]; }
+        if ($e['noncached'] && !$abo[$t]) { $ohne[] = $t; }
+        elseif (!$e['noncached'] && $abo[$t]) { $zuviel[] = $t; }
     }
     return array(!$fehlt && !$ohne && !$zuviel, $fehlt, $ohne, $da, $n, $nc, $zuviel);
 }
 
 /** Nachtwelle N5 (1.3.20): die V2-Hakenliste (dk_v2_haken(), EINE Quelle mit dem Reiter MQTT) als Soll-Liste des
- *  V2-Abgleichs: array(thema voll, noncached). */
+ *  V2-Abgleichs. */
 function dk_v2_soll($cfg = null)
 {
     $aus = array();
     foreach (dk_v2_haken($cfg) as $z) {
-        $aus[] = array($z['thema'], $z['v2'] === 'N');
+        $aus[] = array('thema' => $z['thema'], 'name' => $z['name'], 'noncached' => $z['v2'] === 'N');
     }
     return $aus;
 }
@@ -5124,7 +5143,7 @@ function dk_v2_haken_lage($cfg = null)
     if ((int) $m['fassung'] < 2) { return array(null, dk_t('TEST.A_V2_V1')); }
     if (empty($cfg['mqtt_aktiv'])) { return array(null, dk_t('TEST.A_V2_MQTT_AUS')); }
     $roh = @file_get_contents($home . '/config/system/subscriptions.json');
-    $abo = is_string($roh) ? dk_v2_abos(json_decode($roh, true)) : null;
+    $abo = is_string($roh) ? gesund_abos(json_decode($roh, true)) : null;
     if ($abo === null) {
         return array(null, sprintf(dk_t('TEST.A_V2_UNKLAR_DATEI'), 'config/system/subscriptions.json'));
     }
@@ -5166,7 +5185,7 @@ function dk_marke_lage()
     if (!@is_file($f)) { return array(false, 0, 0); }
     $t = trim((string) @file_get_contents($f));
     $zeit = preg_match('/^[0-9]{1,12}\z/', $t) ? (int) $t : (int) @filemtime($f);
-    $alter = ($zeit > 0 && $zeit <= time()) ? time() - $zeit : -1;
+    $alter = ($zeit > 0 && $zeit <= time() + 300) ? max(0, time() - $zeit) : -1;
     return array(true, $zeit, $alter);
 }
 

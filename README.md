@@ -3,9 +3,16 @@
 Richtet **Docker** und **Portainer** auf dem LoxBerry ein und meldet den
 Containerzustand an Loxone.
 
-> **Fassung 1.3.36 — auf einem LoxBerry mit Debian trixie gebaut, läuft ab PHP 7.4.**
+> **Fassung 1.3.37 — auf einem LoxBerry mit Debian trixie gebaut, läuft ab PHP 7.4.**
 > Nicht geprüft ist das Verhalten auf älteren LoxBerry-Ständen; deshalb
 > `LB_MINIMUM=3.0.0`.
+
+## Neu in 1.3.37
+
+- **Healthcheck in allen Plugins gleich:** Der Healthcheck läuft jetzt über ein gemeinsames Modul. Die Meldungen gibt es in Deutsch und Englisch, ein Fehler nennt den Namen des Plugins, und bricht die Selbstprüfung ab, steht das da statt eines Fragezeichens. Neu geprüft werden das MQTT-Gateway und die Haken im Gateway V2 (als Hinweis). Fehlt ein überwachter Container oder ist er nicht in Ordnung, ist das eine Warnung mit seinem Namen; ein Fehler ist es nur, wenn der Minutentakt steht oder Docker nicht antwortet.
+- Fehlt in der `general.json` die Angabe, ob das MQTT-Gateway von selbst startet (LoxBerry 3.0), gilt es jetzt wie bei LoxBerry selbst als eingeschaltet. Bisher meldete das Plugin dort zu Unrecht, das Gateway sei aus.
+- Wird eine abgebrochene Aktualisierung wiederholt, etwa nach einem Stromausfall, kommen Einstellungen und Daten auf den Stand davor zurück.
+- Springt die Uhr des LoxBerry während einer Aktualisierung zurück, ruht der Hintergrundlauf trotzdem bis zu ihrem Ende. Bisher konnte er mitten in der Aktualisierung anlaufen.
 
 ## Neu in 1.3.36
 
@@ -673,8 +680,11 @@ ausschließlich auf der Plugin-Seite. Wer sie nicht öffnet, sah nichts. Jetzt:
   ohne Zusatzarbeit: `healthcheck.pl` veröffentlicht das Ergebnis zusätzlich
   retained nach MQTT.
 
-Beide benutzen denselben `dk_befund()` wie die Oberfläche. Drei Stellen, die
-dasselbe anders sagen, wären zwei zu viel.
+Die Meldung benutzt denselben `dk_befund()` wie die Oberfläche. Der Healthcheck
+fragt Docker nicht selbst: Er liest den Stand des Minutentakts und wendet darauf
+dieselben Regeln für Container und Speicherplatz an (`dk_container_befunde()`).
+Ein Fehler ist es dort nur, wenn der Takt steht oder Docker nicht antwortet; ein
+einzelner Container ist eine Warnung.
 
 ### Schutz gegen fremde Formulare
 
