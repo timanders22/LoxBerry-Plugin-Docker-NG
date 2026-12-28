@@ -1275,8 +1275,7 @@ function dk_gesundheit_ableiten($feld, $status)
  * 1.3.26: Zeitangabe aus docker inspect (State.StartedAt) als Unix-Zeit, false wenn unlesbar. Docker schreibt bis zu
  * neun Nachkommastellen ("2026-11-07T21:46:20.707384631Z", Endnullen fallen weg); strtotime() von PHP 7.4 - der
  * Fassung von LoxBerry 3.0 bis 4.0 - liefert bei neun Stellen false, bei acht und weniger nicht; PHP 8.4 rechnet beides
- * (am Geraet und unter 7.4.33/8.4.27 gemessen 10.11.2026, Bauart wie Audioserver NG 0.9.8). Damit war "seit" bei fast jedem
- * Start 0, und das zweite Merkmal der Neustartschleife ("laeuft seit weniger als einer Minute") griff nie.
+ * (am Geraet und unter 7.4.33/8.4.27 gemessen 10.11.2026, Bauart wie Audioserver NG 0.9.8).
  * Die Bruchteile der Sekunde zaehlen hier nicht.
  */
 function dk_docker_zeit($s)
@@ -1298,8 +1297,7 @@ function dk_docker_zeit($s)
  * Das ist der klassische Stolperstein: ein Container mit 'no' ist nach einem
  * Stromausfall fort, und niemand sieht es der Oberflaeche an.
  *
- * seit: Unixzeit des letzten Starts. Zusammen mit neustarts erkennt der
- * Minutentakt eine Neustartschleife.
+ * seit: Unixzeit des letzten Starts.
  *
  * Die Feldtrennung geschieht mit '|', weil docker inspect --format keine
  * Tabulatoren durchreicht. Namen und Zahlen enthalten kein '|'.
@@ -1412,6 +1410,7 @@ function dk_zaehlung_aus(array $alle)
                  'gestoppt' => count($alle) - $lauf, 'pausiert' => $paus,
                  'ausfall' => $stoer, 'ungesund' => $ungesund,
                  'fehlt' => $fehlt, 'schleife' => $schleife,
+                 'schleife_namen' => isset($z['schleife_namen']) && is_array($z['schleife_namen']) ? $z['schleife_namen'] : null,
                  'wache' => $wache, 'wache_ausfall' => $wache_ausfall,
                  'liste' => $alle);
 }
@@ -1430,20 +1429,29 @@ function dk_zaehlung_aus(array $alle)
  * auf der Speicherkarte.
  * ================================================================== */
 
-function dk_zustandsdatei($frisch = false)
+/** Der Stand des Minutentakts. $takt = true nur im Takt selbst: er liest auch den Ersatz (meld_merker_lesen()). */
+function dk_zustandsdatei($frisch = false, $takt = false)
 {
     static $z = null;
     if ($frisch) { $z = null; }
     if ($z !== null) { return $z; }
-    $z = dk_json_lesen(dk_paths()['zustand']);
+    $f = dk_paths()['zustand'];
+    $z = $takt ? json_decode(meld_merker_lesen($f), true) : dk_json_lesen($f);
+    if (!is_array($z)) { $z = array(); }
     return $z;
 }
 
+/** Rueckgabe wie meld_merker_schreiben(): 'daten', 'ersatz' oder ''. */
 function dk_zustandsdatei_schreiben($daten)
 {
     $p = dk_paths();
     if (!@is_dir($p['datadir'])) { @mkdir($p['datadir'], 0755, true); }
-    return dk_json_schreiben($p['zustand'], $daten, 0644);
+    $js = json_encode($daten, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $wo = $js === false ? '' : meld_merker_schreiben($p['zustand'], $js);
+    if ($wo !== 'daten') {
+        dk_log_gebremst('zustand_schreiben', sprintf(dk_t('LOG.ZUSTAND_NICHT_GESCHRIEBEN'), $p['zustand']));
+    }
+    return $wo;
 }
 
 /**
@@ -2059,13 +2067,12 @@ function dk_melden($schwere, $text)
     /* bis 1.3.20: das erste Laden des SDK laeuft hier im Bereich dieser Funktion, loxberry_system.php setzt dabei $p (Zeile 18). Danach war $p['plugin'] leer,
      * notify_ext() verwarf die Meldung ("Notification: Missing parameters" auf stderr), und im Cron war es immer das erste Laden. */
     $p = dk_paths();
-    notify_ext(array(
+    return meld_glocke(array(
         'PACKAGE'  => $p['plugin'],
         'NAME'     => 'Docker NG',
         'MESSAGE'  => (string) $text,
         'SEVERITY' => $s,
-    ));
-    return true;
+    ), dk_meld_k()['ordner']);
 }
 
 /* ---------------- Abbild-Aktualisierungen ----------------
@@ -2257,13 +2264,12 @@ function dk_startzeit()
  * Ab Werk aus (Ausgabeart 'aus'). Angesagt wird, wenn der Befund WECHSELT - dieselbe Stelle im
  * Minutentakt, an der die LoxBerry-Meldung ausgeloest wird; sie laeuft unabhaengig davon weiter. Anlaesse,
  * je abwaehlbar: Docker nicht erreichbar (KEIN_DOCKER, ZUGRIFF_*), Container gestoert (FEHLT, AUSFALL,
- * SCHLEIFE, UNGESUND), Speicher knapp (PLATZ) und die Entwarnung. TAKT_* wird nie angesagt: wer ansagt,
+ * SCHLEIFE, UNGESUND, OOM), Speicher knapp (PLATZ) und die Entwarnung. TAKT_* wird nie angesagt: wer ansagt,
  * ist der Takt selbst. Nie ein Wert im Takt. Hoechstens eine Ansage je Befundkennung in 30 min
- * (Wiederholsperre); eine gesperrte Ansage wird NICHT nachgeholt. Ins Protokoll kommt nur das Ergebnis,
- * nie der Text (Nr. 18). Der Merker steht in zustand.json (Schluessel 'ansage'), die der Takt ohnehin
- * schreibt.
+ * (Wiederholsperre in ansage_regeln.json); haelt die Stoerung laenger an, kommt sie danach
+ * (dk_befund_nachholen()). Ins Protokoll kommt nur das Ergebnis, nie der Text (Nr. 18).
  */
-if (!defined('DK_ANSAGE_SPERRE_S')) { define('DK_ANSAGE_SPERRE_S', 1800); }
+if (!defined('DK_ANSAGE_SPERRE_MIN')) { define('DK_ANSAGE_SPERRE_MIN', 30); }
 
 /** Erlaubte Ausgabearten - seit 1.3.19 mit Sonos4Lox und SonoX (E6), beschrieben in der Funktion. Weitere
  *  Ausgabeziele (Tabelle, 'ziele') seit 1.3.20 mit Stamm 1.2.1 - dk_mit_zielen() unten; ohne Tabelle wie bisher. */
@@ -2357,12 +2363,13 @@ function dk_ansage_k()
 
 /**
  * Welcher Anlass, welcher Satz gehoert zu einer Befundkennung? Rueckgabe array(Anlass, Satz) oder null
- * (TAKT_*, OK, Unbekanntes: keine Ansage). Namen werden auf drei gekuerzt.
+ * (TAKT_*, OK, Unbekanntes: keine Ansage). Namen werden auf drei gekuerzt. $wert: der freie Platz in MB bei PLATZ.
  */
-function dk_ansage_zu($kennung)
+function dk_ansage_zu($kennung, $wert = 0)
 {
     $k = (string) $kennung;
     $teil = strpos($k, ':') !== false ? substr($k, strpos($k, ':') + 1) : '';
+    $zahl = ctype_digit($teil) ? (int) $teil : count(array_filter(explode(',', $teil), 'strlen'));
     $namen = function ($t) {
         $n = array_values(array_filter(explode(',', $t), 'strlen'));
         return implode(', ', array_slice($n, 0, 3)) . (count($n) > 3 ? ' …' : '');
@@ -2377,68 +2384,53 @@ function dk_ansage_zu($kennung)
         return array('container', sprintf(dk_t('DURCHSAGE.TEXT_UNGESUND'), $namen($teil)));
     }
     if (strncmp($k, 'AUSFALL:', 8) === 0) {
-        return array('container', sprintf(dk_t('DURCHSAGE.TEXT_AUSFALL'), (int) $teil));
+        return array('container', sprintf(dk_t('DURCHSAGE.TEXT_AUSFALL'), $zahl));
     }
     if (strncmp($k, 'SCHLEIFE:', 9) === 0) {
-        return array('container', sprintf(dk_t('DURCHSAGE.TEXT_SCHLEIFE'), (int) $teil));
+        return array('container', sprintf(dk_t('DURCHSAGE.TEXT_SCHLEIFE'), $zahl));
     }
     // V2 (1.3.19): vom System wegen Speichermangel beendet.
     if (strncmp($k, 'OOM:', 4) === 0) {
         return array('container', sprintf(dk_t('DURCHSAGE.TEXT_OOM'), $namen($teil)));
     }
-    if (strncmp($k, 'PLATZ:', 6) === 0) {
-        return array('platz', sprintf(dk_t('DURCHSAGE.TEXT_PLATZ'), (int) $teil));
+    if (strncmp($k, 'PLATZ', 5) === 0) {
+        return array('platz', sprintf(dk_t('DURCHSAGE.TEXT_PLATZ'), (int) $wert));
     }
     return null;
 }
 
-/**
- * Aus dem Minutentakt, beim Wechsel des Befundes. $merker: der bisherige Merker (zustand.json, 'ansage').
- * Rueckgabe: der neue Merker (die Sperre je Befundkennung) - nie Text oder Token.
- */
-function dk_ansage_befund(array $befund, $vorher, $merker, $jetzt = null)
+/** Einen Eintrag ansagen und an SignalBot melden, je nach Haken. Rueckgabe: die Wege, auf denen er hinausging ('a', 'm'). */
+function dk_ansagen(array $e, $jetzt)
 {
-    $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    $sperre = (is_array($merker) && isset($merker['sperre']) && is_array($merker['sperre'])) ? $merker['sperre'] : array();
-    foreach ($sperre as $kk => $t) {
-        if (!is_string($kk) || ($jetzt - (int) $t) > 86400 || ($jetzt - (int) $t) < -86400) { unset($sperre[$kk]); }
-    }
     $cfg = dk_config();
-    if (!dk_ansage_an($cfg)) {
-        /* Aus: nichts sagen, nichts merken. */
-        return array();
+    $e['text'] = trim(html_entity_decode(strip_tags($e['text']), ENT_QUOTES, 'UTF-8'));
+    $m = dk_meld_senden(array($e), $cfg);
+    $wege = '';
+    if (dk_ansage_an($cfg) && dk_ansage_anlass_sprache($e['anlass'], $cfg) && strpos($e['weg'], 'a') !== false) {
+        $k = dk_ansage_k();
+        $block = ansage_ziele_bereit(dk_tts($cfg), $k)[0];
+        $erg = $block === null ? array('KEIN_ZIEL') : ansage_stand_aendern(function ($st) use ($e, $jetzt) {
+            $g = ansage_regel_grund($e, array('nachtruhe' => 0, 'sperre_min' => DK_ANSAGE_SPERRE_MIN), $st, $jetzt);
+            if ($g !== '') { return array(null, $g); }
+            $st['z'] = array_filter(isset($st['z']) ? (array) $st['z'] : array(), function ($t) use ($jetzt) { return $jetzt - (int) $t < 86400; });
+            $st['z'][$e['schluessel']] = $jetzt;
+            return array($st, '');
+        }, $k);
+        $wer = 'Ansage: Befund ' . preg_replace('/^.*\||:.*$/', '', $e['schluessel']);
+        if ($erg === null) {
+            dk_log($wer . ' nicht angesagt: ansage_regeln.json liess sich nicht schreiben.');
+        } elseif ($block === null) {
+            dk_log($wer . ' nicht angesagt: Kein Ausgabeziel ist eingerichtet.');
+        } elseif ($erg[0] !== '') {
+            dk_log($wer . ' innerhalb von ' . DK_ANSAGE_SPERRE_MIN . ' min nach der letzten Ansage dieses Befundes - nicht angesagt (Wiederholsperre).');
+        } else {
+            $r = ansage_sprechen($e['text'], $block, $k);
+            if ($r['stand'] === 1) { $wege = 'a'; }
+            dk_log($wer . ($wege !== '' ? ' angesagt (' . ansage_kurz($r) . ').' : ' nicht angesagt: ' . ansage_kennung_text($r['kennung'], $k)
+                . '. LoxBerry-Meldung, MQTT und Endpunkt sind davon nicht betroffen; es wird nicht wiederholt.'));
+        }
     }
-    $zu = null;
-    $schl = '';
-    if ((int) $befund['schwere'] <= 4) {
-        $zu = dk_ansage_zu($befund['kennung']);
-        $schl = (string) $befund['kennung'];
-    } elseif ((string) $vorher !== '' && dk_ansage_zu($vorher) !== null) {
-        /* Entwarnung nur nach einem Befund, der selbst angesagt werden kann (nicht nach TAKT_*). */
-        $zu = array('wieder', dk_t('DURCHSAGE.TEXT_WIEDER'));
-        $schl = 'OK';
-    }
-    if ($zu === null) { return array('sperre' => $sperre); }
-    $anl = dk_ansage_anlaesse();
-    if (empty($cfg[$anl[$zu[0]]])) { return array('sperre' => $sperre); }      // abgewaehlt
-    $wer = 'Befund ' . preg_replace('/:.*/', '', $schl);
-    $zuletzt = isset($sperre[$schl]) ? (int) $sperre[$schl] : 0;
-    if ($zuletzt > 0 && ($jetzt - $zuletzt) < DK_ANSAGE_SPERRE_S && ($jetzt - $zuletzt) >= -300) {
-        dk_log('Ansage: ' . $wer . ' innerhalb von 30 min nach der letzten Ansage dieses Befundes - '
-               . 'nicht angesagt (Wiederholsperre).');
-        return array('sperre' => $sperre);
-    }
-    $sperre[$schl] = $jetzt;
-    $k = dk_ansage_k();
-    $satz = trim(html_entity_decode(strip_tags($zu[1]), ENT_QUOTES, 'UTF-8'));
-    $r = ansage_sprechen($satz, dk_tts($cfg), $k);
-    if ($r['stand'] === 1) {
-        dk_log('Ansage: ' . $wer . ' angesagt (' . ansage_kurz($r) . ').');
-    } else {
-        dk_log('Ansage: ' . $wer . ' nicht angesagt: ' . ansage_kennung_text($r['kennung'], $k)
-               . '. LoxBerry-Meldung, MQTT und Endpunkt sind davon nicht betroffen; es wird nicht wiederholt.');
-    }
-    return array('sperre' => $sperre);
+    return $wege . (isset($m['einzeln'][$e['schluessel']]) && $m['einzeln'][$e['schluessel']] === '' && $m['q']['lage'] !== 'kein_broker' ? 'm' : '');
 }
 
 function dk_pruefe_ansage($cfg = null, $offen = false)
@@ -2448,6 +2440,231 @@ function dk_pruefe_ansage($cfg = null, $offen = false)
      * Test ($offen) - bis 1.3.18 bei jedem Seitenaufruf (fest true). */
     list($st, $text) = ansage_pruefzeile(dk_tts($cfg), (bool) $offen, dk_ansage_k());
     return array($st === 1 ? 1 : ($st === -2 ? -1 : 0), $text);
+}
+
+/* ---- Wann gilt ein Befund? ---- fuer die Meldung des Minutentakts und den Healthcheck, beide aus zustand.json:
+ *   da_seit   seit wann Docker nach einem Ausfall wieder antwortet, stumm_ab  Beginn des beobachteten Ausfalls
+ *   seit      Punkt (z. B. 'AUSFALL:name') => seit wann ohne Unterbrechung gesehen
+ *   gemeldet  gemeldete Punkte, die noch anstehen ('DOCKER' = Docker nicht erreichbar)
+ *   stumm     gemeldete Punkte, fuer die kein Weg an ist => zuletzt so gesehen; nach dem Einschalten zaehlt die Frist ab da
+ *   gelegt    die Befunde, die an Ansage und SignalBot gingen und noch anstehen
+ *   wege      auf welchen Wegen seit der letzten Entwarnung etwas hinausging (g, a, m): nur dort kommt die Entwarnung */
+
+/** Ist fuer den Anlass dieses Punktes die LoxBerry-Benachrichtigung, die Ansage oder SignalBot an? */
+function dk_weg_an($punkt, array $cfg)
+{
+    if (!empty($cfg['melden_aktiv'])) { return true; }
+    $a = dk_ansage_zu($punkt === 'DOCKER' ? 'KEIN_DOCKER' : $punkt);
+    return $a !== null && ((dk_ansage_an($cfg) && dk_ansage_anlass_sprache($a[0], $cfg) && ansage_ziele_bereit(dk_tts($cfg), dk_ansage_k())[0] !== null)
+        || meld_anlass_an(dk_meld_block($cfg), $a[0]));
+}
+
+function dk_stumm(array $stand, $jetzt)
+{
+    $cfg = dk_config();
+    $aus = array();
+    foreach (isset($stand['gemeldet']) ? (array) $stand['gemeldet'] : array() as $p) {
+        if (!dk_weg_an($p, $cfg)) { $aus[$p] = $jetzt; }
+        elseif (isset($stand['stumm'][$p])) { $aus[$p] = (int) $stand['stumm'][$p]; }
+    }
+    return $aus;
+}
+
+/** Die ersten 300 s nach dem Hochfahren oder nachdem Docker wieder antwortet. */
+function dk_anlauf(array $stand)
+{
+    $l = gesund_laufzeit();
+    return meld_anlauf(isset($stand['da_seit']) ? (int) $stand['da_seit'] : 0, 300, null, $l >= 0 ? $l : 300);
+}
+
+function dk_docker_stumm(array $stand)
+{
+    $ab = !empty($stand['stumm_ab']) ? (int) $stand['stumm_ab'] : (isset($stand['gut']) ? (int) $stand['gut'] : 0);
+    return empty($stand['ok']) && !dk_anlauf(array()) && (int) $stand['zeit'] - $ab >= dk_takt_grenze();
+}
+
+/** Gemeldet, solange es ansteht; sonst nach zwei Takten hintereinander, waehrend des Anlaufs nur fehlende Container und der Platz. */
+function dk_punkt_gilt(array $stand, $punkt)
+{
+    if (isset($stand['gemeldet']) && in_array($punkt, (array) $stand['gemeldet'], true)) { return true; }
+    if (dk_anlauf($stand) && !preg_match('/^(FEHLT:|PLATZ)/', $punkt)) { return false; }
+    return !isset($stand['seit'])
+        || (isset($stand['seit'][$punkt]) && (int) $stand['zeit'] - (int) $stand['seit'][$punkt] >= 45);
+}
+
+function dk_takt_luecke(array $alt, $jetzt)
+{
+    $z = isset($alt['zeit']) ? (int) $alt['zeit'] : 0;
+    return $jetzt < $z || $jetzt - $z > dk_takt_grenze();
+}
+
+function dk_punkte_seit(array $punkte, array $alt, $jetzt)
+{
+    $seit = isset($alt['seit']) && is_array($alt['seit']) && !dk_takt_luecke($alt, $jetzt) ? $alt['seit'] : array();
+    $aus = array();
+    foreach ($punkte as $p) { $aus[$p] = isset($seit[$p]) ? min((int) $seit[$p], $jetzt) : $jetzt; }
+    return $aus;
+}
+
+/** Die gemeldeten Punkte; ein Stand vor 1.3.38 kennt nur die letzte Kennung. */
+function dk_gemeldet(array $alt, array $punkte)
+{
+    if (isset($alt['gemeldet']) && is_array($alt['gemeldet'])) { return $alt['gemeldet']; }
+    $k = isset($alt['befund']) ? (string) $alt['befund'] : '';
+    if ($k === 'KEIN_DOCKER' || strncmp($k, 'ZUGRIFF_', 8) === 0) { return array('DOCKER'); }
+    $art = explode(':', $k)[0];
+    return array_values(array_filter($punkte, function ($p) use ($art) { return explode(':', $p)[0] === $art; }));
+}
+
+/** Meldung, Ansage und SignalBot: entscheidet, ob $kand (dk_befunde()) etwas Neues enthaelt, und fuehrt den Merker nach. */
+function dk_befund_melden(array $kand, array $befund, array $z, array $alt, array $neu)
+{
+    foreach (dk_stumm($alt, $neu['zeit']) as $p => $t) {
+        if ($neu['zeit'] - $t < ($p === 'DOCKER' ? dk_takt_grenze() : 45)) { continue; }
+        $neu['gemeldet'] = $alt['gemeldet'] = array_values(array_diff($alt['gemeldet'], array($p)));
+        unset($neu['stumm'][$p]);
+    }
+    if (dk_umbau_laeuft()) { $neu['seit'] = array(); return $neu; }
+    $punkte = $kand ? array_values(array_unique(array_merge(...array_column($kand, 'punkte')))) : array();
+    $vorher = $neu['befund'];
+    if (!$neu['ok']) {
+        $stumm = dk_docker_stumm($neu);
+        if ($stumm || dk_takt_luecke($alt, $neu['zeit'])) { $neu['seit'] = array(); }
+        if (!$stumm) { return $neu; }
+        $gem = dk_gemeldet($alt, $punkte);
+        $neu['gemeldet'] = array_values(array_unique(array_merge($gem, array('DOCKER'))));
+        if (in_array('DOCKER', $gem, true)) { return $neu; }
+        return dk_befund_senden($befund, $vorher, $neu);
+    }
+    $neu['seit'] = dk_punkte_seit($punkte, $alt, $neu['zeit']);
+    $gem = dk_gemeldet($alt, $punkte);
+    $gut = array('kennung' => 'OK', 'schwere' => 5, 'text' => '');
+    $cfg = dk_config();
+    $wach = array_values(array_filter($gem, function ($p) use ($cfg) {
+        if ($p === 'PLATZ') { return (int) $cfg['platz_grenze_mb'] > 0; }
+        $t = explode(':', $p, 2);
+        return count($t) < 2 || !$cfg['wachliste'] || in_array($t[1], $cfg['wachliste'], true);
+    }));
+    if (in_array('DOCKER', $gem, true)) {
+        $neu['gemeldet'] = array_values(array_diff($wach, array('DOCKER')));
+        return $neu['gemeldet'] ? $neu : dk_befund_senden($gut, $vorher, $neu);
+    }
+    // Nicht mehr ueberwacht oder nur der Vorfassung bekannt: keine Entwarnung.
+    if (!$wach && ($gem || !isset($alt['gemeldet']))) { $vorher = $neu['befund'] = 'OK'; $neu['wege'] = ''; }
+    $gem = $wach;
+    $anlauf = dk_anlauf($neu);
+    if (!$anlauf) {
+        // Ein Healthcheck, der nach einem Neustart des Containers erst anlaeuft, hebt "ungesund" nicht auf.
+        foreach ($z['liste'] as $c) { if ($c['gesund'] === 1) { $punkte[] = 'UNGESUND:' . $c['name']; } }
+        $gem = array_values(array_intersect($gem, $punkte));
+    }
+    $neu['gemeldet'] = $gem;
+    if ($kand) {
+        // Ein schon gemeldeter Container bekommt fuer "ungesund", "Speichermangel" und "laeuft nicht" keine zweite Meldung.
+        $da = array_map(function ($p) { return preg_replace('/^[A-Z]+:/', '', $p); }, $gem);
+        foreach ($kand as $b) {
+            foreach ($b['punkte'] as $p) {
+                if (in_array($p, $gem, true) || !dk_punkt_gilt($neu, $p)) { continue; }
+                if (preg_match('/^(UNGESUND|OOM|AUSFALL):(.*)/', $p, $t) && in_array($t[2], $da, true)) { continue; }
+                $neu['gemeldet'] = array_values(array_unique(array_merge($gem, $b['punkte'])));
+                return dk_befund_senden($b, $vorher, $neu);
+            }
+        }
+    } elseif (!$gem && !$anlauf && $vorher !== 'OK') {
+        return dk_befund_senden($gut, $vorher, $neu);
+    }
+    return $neu;
+}
+
+/** Vor dem Senden festhalten: Bricht der Takt dabei ab, kommt nichts doppelt, und die Entwarnung kennt die Wege. */
+function dk_sendet(array $neu, $s)
+{
+    dk_zustandsdatei_schreiben($neu + array('sendet' => array($s, $neu['zeit'])));
+}
+
+function dk_befund_senden(array $befund, $vorher, array $neu)
+{
+    $neu['befund'] = $befund['kennung'];
+    if ($befund['schwere'] <= 4) {
+        $a = dk_ansage_zu($befund['kennung']);
+        $s = $a === null ? '' : $a[0] . '|' . $befund['kennung'];
+        if ($a !== null) {
+            $neu['gelegt'] = array_values(array_unique(array_merge($neu['gelegt'], array($befund['kennung']))));
+            meld_stand_aendern(function ($st) use ($s, $neu) {     // eine Sekunde frueher: meld_seither() zaehlt es nicht als gesendet
+                $st['o'][$s] = 'ma@' . ($neu['zeit'] - 1);
+                return array($st, true);
+            }, dk_meld_k());
+        }
+        $g = empty(dk_config()['melden_aktiv']) ? '' : 'g';
+        dk_sendet(array('wege' => count_chars($neu['wege'] . $g, 3)) + $neu, $s);
+        if (dk_melden($befund['schwere'], $befund['text'])) { $neu['wege'] = count_chars($neu['wege'] . 'g', 3); }
+        dk_log('Befund gewechselt: ' . $befund['text']);
+        return $a === null ? $neu : dk_befund_legen($befund['kennung'], $befund['kennung'], 2, $neu);
+    }
+    dk_zustandsdatei_schreiben(array('wege' => '') + $neu);
+    if ($vorher !== '') {
+        if (strpos($neu['wege'], 'g') !== false) { dk_melden(6, dk_t('MELDUNG.WIEDER_GUT')); }
+        dk_log('Befund gewechselt: wieder in Ordnung.');
+    }
+    if ($neu['wege'] !== '') {
+        dk_wieder_ansagen($neu['wege'], $neu['zeit']);
+        $neu['wege'] = '';
+    }
+    return $neu;
+}
+
+function dk_wieder_ansagen($weg, $jetzt)
+{
+    dk_ansagen(array('schluessel' => 'wieder|OK', 'anlass' => 'wieder', 'text' => dk_t('DURCHSAGE.TEXT_WIEDER'), 'sperre_min' => 0, 'weg' => $weg), $jetzt);
+}
+
+/** Den Befund $kennung legen ($stand 2) oder nachholen (1); $jetzige: derselbe mit den Containern, die noch betroffen sind. */
+function dk_befund_legen($kennung, $jetzige, $stand, array $neu)
+{
+    list($anlass, $text) = dk_ansage_zu($jetzige, isset($neu['platz']['frei_mb']) ? $neu['platz']['frei_mb'] : 0);
+    $e = array('schluessel' => $anlass . '|' . $kennung, 'anlass' => $anlass, 'text' => $text);
+    $weg = dk_meld_nachholen($e['schluessel'], $stand, $neu['zeit']);
+    $e['weg'] = $stand === 2 ? 'ma' : $weg;
+    if ($e['weg'] === '') { return $neu; }
+    if ($stand === 1) { dk_sendet($neu, $e['schluessel']); }
+    $neu['wege'] = count_chars($neu['wege'] . dk_ansagen($e, $neu['zeit']), 3);
+    return $neu;
+}
+
+/**
+ * In jedem Takt: Was in die Sperre fiel und noch ansteht, kommt nach ihr. Was behoben ist oder in einem spaeteren Befund
+ * steckt, wird abgeraeumt; ohne Auskunft (Anlauf, Docker schweigt) bleibt es, wie es ist. Fand die Entwarnung keinen
+ * Broker, wartet sie ebenso, bis er wieder da ist oder ein neuer Befund kommt.
+ */
+function dk_befund_nachholen(array $kand, array $neu)
+{
+    if (dk_umbau_laeuft()) { return $neu; }
+    $punkte = $kand ? array_merge(...array_column($kand, 'punkte')) : array();
+    $gem = isset($neu['gemeldet']) ? $neu['gemeldet'] : array();
+    if ($gem || (!$kand && $neu['ok'])) {
+        $weg = dk_meld_nachholen('wieder|OK', $gem ? 0 : 1, $neu['zeit']);
+        if ($weg !== '') { dk_wieder_ansagen($weg, $neu['zeit']); }
+    }
+    $bleibt = array();
+    foreach (array_reverse($neu['gelegt']) as $kennung) {
+        list($art, $namen) = explode(':', $kennung, 2) + array('', null);
+        if (dk_ansage_zu($kennung)[0] === 'docker') { $art = 'DOCKER'; }
+        $offen = array();
+        foreach ($namen === null ? array('') : explode(',', $namen) as $n) {
+            $p = $namen === null ? $art : $art . ':' . $n;
+            if (in_array($p, $gem, true)) { $offen[$p] = $n; }
+        }
+        $gem = array_diff($gem, array_keys($offen));
+        if (!$offen) {
+            dk_meld_nachholen(dk_ansage_zu($kennung)[0] . '|' . $kennung, 0, $neu['zeit']);
+            continue;
+        }
+        array_unshift($bleibt, $kennung);
+        $da = array_intersect_key($offen, array_flip($punkte));
+        if ($da) { $neu = dk_befund_legen($kennung, $namen === null ? $kennung : $art . ':' . implode(',', $da), 1, $neu); }
+    }
+    $neu['gelegt'] = $bleibt;
+    return $neu;
 }
 
 function dk_takt()
@@ -2495,7 +2712,7 @@ function dk_takt()
 
     dk_dienst_pflege();     // 1.3.33: vervollstaendigen und Lade-Beanstandungen einmal melden (Regeln/05)
     $cfg = dk_config();
-    $alt = dk_zustandsdatei(true);
+    $alt = dk_zustandsdatei(true, true);
     $jetzt = time();
 
     /* ---- Eine Zeile je Systemstart ----
@@ -2525,6 +2742,10 @@ function dk_takt()
     $z = dk_zaehlung();
     $neu['ok'] = $ok ? 1 : 0;
     $neu['gut'] = $ok ? $jetzt : (isset($alt['gut']) ? (int) $alt['gut'] : 0);   // letzte Antwort von Docker
+    $luecke = dk_takt_luecke($alt, $jetzt);
+    $neu['stumm_ab'] = $ok ? 0 : (!empty($alt['stumm_ab']) && !$luecke ? (int) $alt['stumm_ab'] : $jetzt);
+    $weg = empty($alt['ok']) && (empty($alt['stumm_ab']) || $luecke || $jetzt - (int) $alt['stumm_ab'] >= dk_takt_grenze());
+    $neu['da_seit'] = $ok && $weg ? $jetzt : (isset($alt['da_seit']) ? (int) $alt['da_seit'] : 0);
     // Stand je Container fuer den Reiter Schaubild; er fragt Docker nicht selbst.
     $neu['container'] = array();
     $felder = array_flip(array('name', 'image', 'zustand', 'laeuft', 'ausfall', 'gesund', 'ports', 'lb_ordner', 'autostart', 'neustarts', 'seit', 'endecode', 'oom'));
@@ -2535,29 +2756,33 @@ function dk_takt()
      * das Delta ueber die Zeit, gezaehlt ueber ein gleitendes Fenster von
      * einer Stunde. Ein Neustart von Hand erhoeht den Zaehler nicht (am
      * Geraet nachgemessen 06.09.2026). Antwortet Docker nicht, bleibt das
-     * Fenster stehen - sonst finge es danach von vorn an.
+     * Fenster stehen - sonst finge es danach von vorn an. Neustarts waehrend
+     * des Anlaufs und einer Pause des Takts zaehlen nicht mit.
      */
     $fenster = isset($alt['neustarts']) && is_array($alt['neustarts']) ? $alt['neustarts'] : array();
-    $schleife = 0;
+    $zaehlt = !$luecke && !dk_anlauf($neu);
+    $neu['schleife_namen'] = array();
     $neuestand = $ok ? array() : $fenster;
     foreach ($z['liste'] as $c) {
         if ($c['neustarts'] < 0) { continue; }
         $name = $c['name'];
         $vorher = isset($fenster[$name]) ? $fenster[$name] : null;
-        $eintrag = array('wert' => (int) $c['neustarts'], 'seit' => $jetzt, 'delta' => 0);
+        $zeiten = array();      // array(Zeit, Neustarts) der letzten Stunde
         if (is_array($vorher) && isset($vorher['wert'])) {
+            if (isset($vorher['zeiten']) && is_array($vorher['zeiten'])) { $zeiten = $vorher['zeiten']; }
+            elseif (!empty($vorher['delta']) && isset($vorher['seit'])) { $zeiten[] = array((int) $vorher['seit'], (int) $vorher['delta']); }
             $zuwachs = max(0, (int) $c['neustarts'] - (int) $vorher['wert']);
-            $alter = $jetzt - (int) (isset($vorher['seit']) ? $vorher['seit'] : $jetzt);
-            $eintrag['delta'] = $alter > 3600 ? $zuwachs
-                                : (int) (isset($vorher['delta']) ? $vorher['delta'] : 0) + $zuwachs;
-            $eintrag['seit'] = $alter > 3600 ? $jetzt : (int) $vorher['seit'];
+            if ($zuwachs > 0 && $zaehlt) { $zeiten[] = array($jetzt, $zuwachs); }
         }
+        $zeiten = array_values(array_filter($zeiten, function ($x) use ($jetzt) {
+            return is_array($x) && count($x) === 2 && $jetzt - (int) $x[0] < 3600 && $jetzt >= (int) $x[0];
+        }));
+        $eintrag = array('wert' => (int) $c['neustarts'], 'seit' => $zeiten ? (int) $zeiten[0][0] : $jetzt,
+                         'delta' => (int) array_sum(array_column($zeiten, 1)), 'zeiten' => $zeiten);
         $neuestand[$name] = $eintrag;
-        // Zweites Merkmal: laeuft seit weniger als einer Minute UND ist schon
-        // einmal neu gestartet.
-        $frisch = ($c['seit'] > 0 && ($jetzt - $c['seit']) < 60 && $c['neustarts'] > 0);
-        if ($eintrag['delta'] >= (int) $cfg['schleife_grenze'] || $frisch) { $schleife++; }
+        if ($eintrag['delta'] >= (int) $cfg['schleife_grenze']) { $neu['schleife_namen'][] = $name; }
     }
+    $schleife = count($neu['schleife_namen']);
     $neu['neustarts'] = $neuestand;
     $neu['schleife']  = $schleife;
 
@@ -2582,43 +2807,30 @@ function dk_takt()
         $neu['updates_zeit'] = $uletzte;
     }
     $neu['updates'] = empty($cfg['updates_aktiv']) ? array() : $updates;
+    foreach (array('seit', 'gemeldet', 'stumm') as $f) { if (isset($alt[$f]) && is_array($alt[$f])) { $neu[$f] = $alt[$f]; } }
     $neu['befund'] = isset($alt['befund']) ? (string) $alt['befund'] : '';
     $neu['mqtt'] = isset($alt['mqtt']) && is_array($alt['mqtt']) ? $alt['mqtt'] : array();
-    // Nr. 36 b: der Merker der Ansage (Sperre je Befundkennung) reist mit.
-    $neu['ansage'] = isset($alt['ansage']) && is_array($alt['ansage']) ? $alt['ansage'] : array();
+    $neu['gelegt'] = isset($alt['gelegt']) && is_array($alt['gelegt']) ? $alt['gelegt'] : array();
+    $neu['wege'] = isset($alt['wege']) ? (string) $alt['wege'] : (dk_ansage_zu($neu['befund']) === null ? 'g' : 'agm');
+    if (isset($alt['sendet'][1])) {
+        $neu['wege'] = count_chars($neu['wege'] . meld_seither($alt['sendet'][0], $alt['sendet'][1], dk_meld_k()['ordner']), 3);
+    }
 
     /* ---- Schreiben, und das Ergebnis ansehen (C7) ----
-     * Bis 1.3.9 wurde der Rueckgabewert verworfen: bei einem schreibgeschuetzten
-     * Datenordner meldete '--einmal' "Herzschlag: 1", der Takt endete mit 0,
-     * postinstall.sh schrieb "<OK> Zustandsdatei angelegt" - und zustand.json
-     * stand still, ohne jede Protokollzeile (gemessen, Code-Pruefer T9).
-     */
-    if (!dk_zustandsdatei_schreiben($neu)) {
-        dk_log_gebremst('zustand_schreiben', sprintf(dk_t('LOG.ZUSTAND_NICHT_GESCHRIEBEN'), $p['zustand']));
+     * Laesst sich der Datenordner nicht beschreiben, meldet der Takt aus dem Ersatz weiter und nennt den Fehler. */
+    if (dk_zustandsdatei_schreiben($neu) === '') {
         $ergebnis['grund'] = 'NICHT_GESCHRIEBEN';
         flock($sperre, LOCK_UN);
         fclose($sperre);
         return $ergebnis;
     }
-    dk_zustandsdatei(true);
+    dk_zustandsdatei(true, true);
 
     /* ---- Melden ---- nur bei WECHSEL des Befundes. */
-    $befund = dk_befund();
-    $vorher = $neu['befund'];
-    if ($befund['kennung'] !== $vorher) {
-        if ($befund['schwere'] <= 4) {
-            dk_melden($befund['schwere'], $befund['text']);
-            dk_log('Befund gewechselt: ' . $befund['text']);
-        } elseif ($vorher !== '') {
-            dk_melden(6, dk_t('MELDUNG.WIEDER_GUT'));
-            dk_log('Befund gewechselt: wieder in Ordnung.');
-        }
-        /* Nr. 36 b (Stufe 2): die Ansage, ab Werk aus - unabhaengig von der Meldung oben. */
-        $neu['ansage'] = dk_ansage_befund($befund, $vorher, isset($alt['ansage']) ? $alt['ansage'] : array(), $jetzt);
-        /* 1.3.33: derselbe Wechsel an SignalBot (ab Werk aus, eigener Haken je Anlass). */
-        dk_meld_befund($befund, $vorher);
-        $neu['befund'] = $befund['kennung'];
-    }
+    $kand = dk_befunde();
+    $befund = dk_befund($kand);
+    $neu = dk_befund_nachholen($kand, dk_befund_melden($kand, $befund, $z, $alt, $neu));
+    $neu['stumm'] = dk_stumm($neu, $neu['zeit']);
 
     /* ---- MQTT ----
      * Das Lebenszeichen geht in JEDEM Takt hinaus; Zustaende nur bei
@@ -2627,13 +2839,9 @@ function dk_takt()
     dk_abo_datei_nachfuehren();
     $neu['mqtt'] = dk_mqtt_takt($neu['mqtt'], $ok, $z);
 
-    if (!dk_zustandsdatei_schreiben($neu)) {
-        dk_log_gebremst('zustand_schreiben', sprintf(dk_t('LOG.ZUSTAND_NICHT_GESCHRIEBEN'), $p['zustand']));
-        $ergebnis['grund'] = 'NICHT_GESCHRIEBEN';
-    } else {
-        $ergebnis['geschrieben'] = true;
-    }
-    dk_zustandsdatei(true);
+    $ergebnis['geschrieben'] = dk_zustandsdatei_schreiben($neu) === 'daten';
+    if (!$ergebnis['geschrieben']) { $ergebnis['grund'] = 'NICHT_GESCHRIEBEN'; }
+    dk_zustandsdatei(true, true);
     flock($sperre, LOCK_UN);
     fclose($sperre);
     $ergebnis['zaehler'] = $neu['zaehler'];
@@ -2730,7 +2938,7 @@ function dk_endpunkt_probe($frisch = false)
     } else {
         $e = array('stand' => 0,
                    'text' => sprintf(dk_t('TEST.A_EP_FALSCH'), $code,
-                                     substr(trim((string) $antwort), 0, 60)),
+                                     meld_kuerzen(trim((string) $antwort), 60)),
                    'zeit' => time());
     }
     dk_zustandsdatei_schreiben_hilf($cache, $e);
@@ -2992,19 +3200,19 @@ function dk_container_befunde(array $z, $frisch)
     if ($z['fehlt'] > 0) {
         $namen = array();
         foreach ($z['wache'] as $n => $w) { if ($w === -1) { $namen[] = $n; } }
-        $kand[] = array('kennung' => 'FEHLT:' . implode(',', $namen), 'schwere' => 3,
-                        'text' => sprintf(dk_t('BEFUND.FEHLT'), implode(', ', $namen)));
+        $kand[] = dk_befund_namen('FEHLT', $namen, 3, sprintf(dk_t('BEFUND.FEHLT'), implode(', ', $namen)));
     }
     // Die Neustartschleife stammt aus dem Minutentakt - nur, solange er frisch ist (C4).
-    if ($frisch && $z['schleife'] > 0) {
-        $kand[] = array('kennung' => 'SCHLEIFE:' . $z['schleife'], 'schwere' => 3,
-                        'text' => sprintf(dk_t('BEFUND.SCHLEIFE'), $z['schleife']));
+    $wache = $z['wache'];
+    $namen = array_values(array_filter((array) $z['schleife_namen'], function ($n) use ($wache) { return isset($wache[$n]); }));
+    $zahl = $z['schleife_namen'] === null ? $z['schleife'] : count($namen);
+    if ($frisch && $zahl > 0) {
+        $kand[] = dk_befund_namen('SCHLEIFE', $namen ? $namen : array((string) $zahl), 3, sprintf(dk_t('BEFUND.SCHLEIFE'), $zahl));
     }
-    if ($z['ungesund'] > 0) {
-        $namen = array();
-        foreach ($z['liste'] as $c) { if ($c['gesund'] === 3) { $namen[] = $c['name']; } }
-        $kand[] = array('kennung' => 'UNGESUND:' . implode(',', $namen), 'schwere' => 3,
-                        'text' => sprintf(dk_t('BEFUND.UNGESUND'), implode(', ', $namen)));
+    $namen = array();
+    foreach ($z['liste'] as $c) { if ($c['gesund'] === 3 && isset($wache[$c['name']])) { $namen[] = $c['name']; } }
+    if ($namen) {
+        $kand[] = dk_befund_namen('UNGESUND', $namen, 3, sprintf(dk_t('BEFUND.UNGESUND'), implode(', ', $namen)));
     }
     /* V2 (1.3.19): ueberwachte Container, die das System wegen Speichermangel beendet hat und die nicht laufen.
      * Vor AUSFALL, weil ein solcher Container auch als Ausfall zaehlt (Exited 137) - bei gleicher Schwere sagt
@@ -3014,21 +3222,32 @@ function dk_container_befunde(array $z, $frisch)
         if (!empty($c['oom']) && empty($c['laeuft']) && isset($z['wache'][$c['name']])) { $dk_oom[] = $c['name']; }
     }
     if ($dk_oom) {
-        $kand[] = array('kennung' => 'OOM:' . implode(',', $dk_oom), 'schwere' => 4,
-                        'text' => sprintf(dk_t('MELDUNG.OOM'), implode(', ', $dk_oom)));
+        $kand[] = dk_befund_namen('OOM', $dk_oom, 4, sprintf(dk_t('MELDUNG.OOM'), implode(', ', $dk_oom)));
     }
     if ($z['wache_ausfall'] > 0) {
-        $kand[] = array('kennung' => 'AUSFALL:' . $z['wache_ausfall'], 'schwere' => 4,
-                        'text' => sprintf(dk_t('BEFUND.AUSFALL'), $z['wache_ausfall']));
+        $namen = array_keys($wache, -1, true);
+        foreach ($z['liste'] as $c) { if ($c['ausfall'] && isset($wache[$c['name']])) { $namen[] = $c['name']; } }
+        $kand[] = dk_befund_namen('AUSFALL', $namen, 4, sprintf(dk_t('BEFUND.AUSFALL'), $z['wache_ausfall']));
     }
     $zd = dk_zustandsdatei();
     $grenze = (int) dk_config()['platz_grenze_mb'];
+    // Gemeldet bleibt es, bis 10 % ueber der Schwelle frei sind.
+    if (isset($zd['gemeldet']) && in_array('PLATZ', (array) $zd['gemeldet'], true)) { $grenze = (int) round($grenze * 1.1); }
     $frei = ($frisch && isset($zd['platz']['frei_mb'])) ? (int) $zd['platz']['frei_mb'] : -1;
     if ($grenze > 0 && $frei >= 0 && $frei < $grenze) {
-        $kand[] = array('kennung' => 'PLATZ:' . $frei, 'schwere' => 4,
+        $kand[] = array('kennung' => 'PLATZ', 'schwere' => 4, 'wert' => $frei, 'punkte' => array('PLATZ'),
                         'text' => sprintf(dk_t('BEFUND.PLATZ'), $frei));
     }
     return $kand;
+}
+
+/** Ein Befund ueber Container. 'punkte': je Container einer - daran erkennt der Minutentakt, was schon gemeldet ist. */
+function dk_befund_namen($art, array $namen, $schwere, $text)
+{
+    $namen = array_map('strval', $namen);
+    sort($namen);
+    return array('kennung' => $art . ':' . implode(',', $namen), 'schwere' => $schwere, 'text' => $text,
+                 'punkte' => array_map(function ($n) use ($art) { return $art . ':' . $n; }, $namen));
 }
 
 /** Die Fakten fuer den Healthcheck (gesund.php), nur aus zustand.json; fragt Docker nicht und schreibt nichts. */
@@ -3040,21 +3259,20 @@ function dk_gesund_lage()
     $grenze = dk_takt_grenze();
     $z = dk_zaehlung_aus($stand['container']);
     $b = array(gesund_b_alter('LAUF', $alter, $grenze));
-    $start = gesund_laufzeit();
-    $jung = $start >= 0 && $start <= 300;   // nach einem Neustart fahren die Container erst hoch
     if (dk_takt_frisch()) {
         if (!$stand['ok']) {
-            if (!$jung && time() - (int) $stand['gut'] > $grenze) {
+            if (dk_docker_stumm($stand)) {
                 $b[] = array(3, dk_t($stand['befund'] === 'KEIN_DOCKER' ? 'BEFUND.KEIN_DOCKER' : 'GESUND.DOCKER_STUMM'));
             }
         } else {
             foreach (dk_container_befunde($z, true) as $k) {
-                if (strpos($k['kennung'], 'AUSFALL') === 0 || ($jung && !preg_match('/^(FEHLT|PLATZ):/', $k['kennung']))) { continue; }
+                $gilt = array_filter($k['punkte'], function ($p) use ($stand) { return dk_punkt_gilt($stand, $p); });
+                if (!$gilt || strpos($k['kennung'], 'AUSFALL') === 0) { continue; }
                 $b[] = array(4, rtrim($k['text'], '.') . '.');
             }
             $steht = array();
             foreach ($z['liste'] as $c) {
-                if (!$jung && $c['ausfall'] && !$c['oom'] && isset($z['wache'][$c['name']])) { $steht[] = $c['name']; }
+                if ($c['ausfall'] && !$c['oom'] && isset($z['wache'][$c['name']]) && dk_punkt_gilt($stand, 'AUSFALL:' . $c['name'])) { $steht[] = $c['name']; }
             }
             $b[] = $steht ? array(4, sprintf(dk_t('GESUND.STEHT'), gesund_aufzaehlung($steht))) : null;
         }
@@ -3072,17 +3290,30 @@ function dk_gesund_lage()
  *
  * Schwere nach der LoxBerry-Skala: 3 = Fehler, 4 = Warnung, 5 = in Ordnung.
  */
-function dk_befund()
+function dk_befund($kand = null)
 {
-    $cfg = dk_config();
+    if ($kand === null) { $kand = dk_befunde(); }
+    if (!$kand) {
+        $z = dk_zaehlung();
+        return array('kennung' => 'OK', 'schwere' => 5,
+                     'text' => sprintf(dk_t('BEFUND.OK'), $z['laeuft'], $z['gesamt']));
+    }
+    $best = $kand[0];
+    foreach ($kand as $k) { if ($k['schwere'] < $best['schwere']) { $best = $k; } }
+    return $best;
+}
+
+/** Alle Beanstandungen, die gerade anstehen; antwortet Docker nicht, nur diese eine. */
+function dk_befunde()
+{
     if (dk_bin() === '') {
-        return array('kennung' => 'KEIN_DOCKER', 'schwere' => 3,
-                     'text' => dk_t('BEFUND.KEIN_DOCKER'));
+        return array(array('kennung' => 'KEIN_DOCKER', 'schwere' => 3, 'punkte' => array('DOCKER'),
+                           'text' => dk_t('BEFUND.KEIN_DOCKER')));
     }
     list($ok, $grund, $grundtext) = dk_zustand();
     if (!$ok) {
-        return array('kennung' => 'ZUGRIFF_' . $grund, 'schwere' => 3,
-                     'text' => $grundtext);
+        return array(array('kennung' => 'ZUGRIFF_' . $grund, 'schwere' => 3, 'punkte' => array('DOCKER'),
+                           'text' => $grundtext));
     }
     /* SEIT 1.3.9 (O5): der Befund folgt dem SCHLECHTESTEN Punkt, und der
      * Minutentakt gehoert dazu. Bis 1.3.9 stand im Reiter Test "Laeuft der
@@ -3094,27 +3325,19 @@ function dk_befund()
     $alter = dk_zustand_alter();
     $frisch = dk_takt_frisch();
     if ($alter < 0) {
-        $kand[] = array('kennung' => 'TAKT_NIE', 'schwere' => 4, 'text' => dk_t('BEFUND.TAKT_NIE'));
+        $kand[] = array('kennung' => 'TAKT_NIE', 'schwere' => 4, 'punkte' => array('TAKT_NIE'), 'text' => dk_t('BEFUND.TAKT_NIE'));
     } elseif (!$frisch) {
-        $kand[] = array('kennung' => 'TAKT_ALT', 'schwere' => 3,
+        $kand[] = array('kennung' => 'TAKT_ALT', 'schwere' => 3, 'punkte' => array('TAKT_ALT'),
                         'text' => sprintf(dk_t('BEFUND.TAKT_ALT'), (int) round($alter / 60)));
     }
     /* D19/E2 (1.3.19): eine Upgrade-Marke, die laenger als eine Stunde (oder aus der Zukunft) liegt - der Takt
      * laeuft trotzdem (cron/cron.01min), aber eine Aktualisierung ist offenbar nicht zu Ende gelaufen. */
     list($dk_ml, $dk_mz, $dk_ma) = dk_marke_lage();
     if ($dk_ml && ($dk_ma < 0 || $dk_ma >= 3600)) {
-        $kand[] = array('kennung' => 'TAKT_MARKE', 'schwere' => 4,
+        $kand[] = array('kennung' => 'TAKT_MARKE', 'schwere' => 4, 'punkte' => array('TAKT_MARKE'),
                         'text' => sprintf(dk_t('BEFUND.TAKT_MARKE'), date('Y-m-d H:i:s', $dk_mz), dk_paths()['marke']));
     }
-    $z = dk_zaehlung();
-    $kand = array_merge($kand, dk_container_befunde($z, $frisch));
-    if (!$kand) {
-        return array('kennung' => 'OK', 'schwere' => 5,
-                     'text' => sprintf(dk_t('BEFUND.OK'), $z['laeuft'], $z['gesamt']));
-    }
-    $best = $kand[0];
-    foreach ($kand as $k) { if ($k['schwere'] < $best['schwere']) { $best = $k; } }
-    return $best;
+    return array_merge($kand, dk_container_befunde(dk_zaehlung(), $frisch));
 }
 
 /* ---------------- Portainer ----------------
@@ -3610,6 +3833,29 @@ function dk_ports_belegt()
  */
 function dk_portainer_neu_anlegen($ports = null)
 {
+    $marke = dk_umbau_datei();
+    if (@is_dir(dirname($marke))) { @file_put_contents($marke, (string) time()); }
+    try {
+        return dk_portainer_ersetzen($ports);
+    } finally {
+        @unlink($marke);
+    }
+}
+
+/** Liegt, solange das Plugin seinen Portainer selbst anhaelt und ersetzt; der Minutentakt urteilt dann nicht. */
+function dk_umbau_datei()
+{
+    return dk_paths()['datadir'] . '/portainer_umbau';
+}
+
+function dk_umbau_laeuft()
+{
+    $seit = @is_file(dk_umbau_datei()) ? (int) @file_get_contents(dk_umbau_datei()) : 0;
+    return $seit > 0 && abs(time() - $seit) < 300;
+}
+
+function dk_portainer_ersetzen($ports)
+{
     list($ok, $eigen) = dk_eigener_container(true);
     if (!$ok) { return array(false, 'NICHT_PRUEFBAR', '', ''); }
     if ($eigen === null) { return array(false, 'KEIN_EIGENER', '', ''); }
@@ -3923,7 +4169,7 @@ function dk_portainer_aktualisieren()
     if ($code !== 0) {
         $f = preg_replace('/\s+/', ' ', trim($fehler));
         return array(false, sprintf(dk_t('AKT.PULL_FEHLER'), $code,
-            strlen($f) > 200 ? substr($f, 0, 200) . '...' : $f), 'fehler');
+            meld_kuerzen($f, 200)), 'fehler');
     }
     $nachher = dk_abbild_kennung($bild);
     if ($nachher === '') { return array(false, dk_t('AKT.KEINE_KENNUNG'), 'fehler'); }
@@ -5507,9 +5753,8 @@ function dk_praefix_haus_melden($cfg, $merk = null)
 /* ---------------- Statusmeldungen an SignalBot (1.3.33, gemeinsames Modul meldung.php) ----------------
  *
  * Auftrag des Hausherrn 23.11.2026, Entscheidungen 23./24.11.2026: dieselben Anlaesse wie die Ansage, eigener Haken je
- * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Die Erkennung laeuft auch ohne Ausgabeart, wenn eine Meldung
- * eingeschaltet ist (dk_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will
- * (dk_meld_will()); der Sender trennt die Wege wieder (dk_meld_nur_ansage()).
+ * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Die Erkennung laeuft auch ohne Ausgabeart;
+ * die Wege trennt 'weg' im Eintrag.
  */
 
 /** Die meldbaren Anlaesse: Name => Beschriftung (dieselben wie die Ansage). */
@@ -5547,36 +5792,10 @@ function dk_meld_bean($cfg = null)
     return $f;
 }
 
-/** Ist irgendein Anlass zur Meldung eingeschaltet? Dann laeuft die Erkennung auch ohne Ausgabeart. */
-function dk_meld_aktiv($cfg = null)
-{
-    return meld_irgendein_an(dk_meld_block($cfg));
-}
-
-/** Will die Ansage ODER die Meldung diesen Anlass? */
-function dk_meld_will($a, $cfg = null)
-{
-    if ($cfg === null) { $cfg = dk_config(); }
-    return dk_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(dk_meld_block($cfg), (string) $a);
-}
-
 /** Der Kontext des Moduls: Datenordner (data/plugins/<ordner>, daraus der Absender) und Texte - wie bei der Ansage. */
 function dk_meld_k()
 {
     return dk_ansage_k();
-}
-
-/** Fuer die Ansage nur Eintraege, deren Ansage-Haken gesetzt ist; ein Eintrag ohne bekannten Anlass bleibt wie bisher. */
-function dk_meld_nur_ansage(array $l, $cfg = null)
-{
-    if ($cfg === null) { $cfg = dk_config(); }
-    $anl = dk_meld_anlaesse();
-    $aus = array();
-    foreach ($l as $e) {
-        if (is_array($e) && array_key_exists(meld_anlass_von($e), $anl) && !dk_ansage_anlass_sprache(meld_anlass_von($e), $cfg)) { continue; }
-        $aus[] = $e;
-    }
-    return $aus;
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */
@@ -5619,26 +5838,15 @@ function dk_meld_form_html($cfg = null)
     return implode("\n", $o) . "\n";
 }
 
-/**
- * Beim Wechsel des Befundes aus dem Minutentakt (1.3.33, Entscheidung des Hausherrn 24.11.2026, F2): derselbe Anlass und
- * Satz wie die Ansage (dk_ansage_zu()), an SignalBot, wenn der Block an und der Haken des Anlasses gesetzt ist - unabhaengig
- * von der Ausgabeart. Die Entwarnung nur nach einem Befund, der selbst gemeldet werden kann (nicht nach TAKT_*). Sperre je
- * Befundkennung und Bremse im Modul. Rueckgabe das Ergebnis von dk_meld_senden() oder null (nichts zu melden).
- */
-function dk_meld_befund(array $befund, $vorher, $cfg = null)
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function dk_meld_nachholen($s, $stand, $jetzt)
 {
-    if ($cfg === null) { $cfg = dk_config(); }
-    if (!dk_meld_aktiv($cfg)) { return null; }
-    $zu = null;
-    $schl = '';
-    if ((int) $befund['schwere'] <= 4) {
-        $zu = dk_ansage_zu($befund['kennung']);
-        $schl = (string) $befund['kennung'];
-    } elseif ((string) $vorher !== '' && dk_ansage_zu($vorher) !== null) {
-        $zu = array('wieder', dk_t('DURCHSAGE.TEXT_WIEDER'));
-        $schl = 'OK';
-    }
-    if ($zu === null) { return null; }
-    $satz = trim(html_entity_decode(strip_tags($zu[1]), ENT_QUOTES, 'UTF-8'));
-    return dk_meld_senden(array(array('schluessel' => $zu[0] . '|' . $schl, 'anlass' => $zu[0], 'text' => $satz)), $cfg);
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = dk_meld_k()['ordner'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = dk_config();
+        $a = (string) strtok($s, '|:');
+        return array('block' => dk_meld_block($c), 'm' => $s === 'wieder|OK' ? 0 : dk_meld_block($c)['sperre_min'], 'a' => DK_ANSAGE_SPERRE_MIN, 'ordner' => $d,
+            'ansage' => dk_ansage_an($c) && dk_ansage_anlass_sprache($a, $c) && ansage_ziele_bereit(dk_tts($c), dk_ansage_k())[0] !== null);
+    });
 }

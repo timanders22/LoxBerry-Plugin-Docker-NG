@@ -104,6 +104,7 @@ if (in_array('--mqtt-leeren', $argv, true)) {
 
 $dk_laut = in_array('--einmal', $argv, true);
 
+meld_glocke(null, dk_meld_k()['ordner'], dk_paths()['home'] . '/libs/phplib/loxberry_log.php');     // was der Webserver nicht annahm
 $dk_e = dk_takt();
 
 /* V3 (1.3.19, E-E9): der Waechter der Befehlsbruecke laeuft in diesem Minutentakt (bb_waechter() der Stammfassung
@@ -134,7 +135,7 @@ if (!$dk_e['gelaufen']) {
 }
 if (!$dk_e['geschrieben']) {
     fwrite(STDERR, 'Docker NG: ' . dk_paths()['zustand'] . " liess sich nicht schreiben - "
-        . "Herzschlag und Zustand stehen still.\n");
+        . "Oberflaeche, Endpunkt und Healthcheck zeigen einen alten Stand.\n");
     if ($dk_laut) {
         echo "Docker NG - Minutentakt GESCHEITERT: die Zustandsdatei liess sich nicht schreiben.\n";
         echo "  Zustandsdatei   : " . dk_paths()['zustand'] . "\n";

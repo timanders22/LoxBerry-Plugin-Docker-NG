@@ -3,9 +3,26 @@
 Richtet **Docker** und **Portainer** auf dem LoxBerry ein und meldet den
 Containerzustand an Loxone.
 
-> **Fassung 1.3.37 — auf einem LoxBerry mit Debian trixie gebaut, läuft ab PHP 7.4.**
+> **Fassung 1.3.38 — auf einem LoxBerry mit Debian trixie gebaut, läuft ab PHP 7.4.**
 > Nicht geprüft ist das Verhalten auf älteren LoxBerry-Ständen; deshalb
 > `LB_MINIMUM=3.0.0`.
+
+## Neu in 1.3.38
+
+- **Knapper Speicherplatz wird nur noch einmal gemeldet:** Bisher ging bei jeder neuen Messung mit einer anderen Zahl eine weitere Meldung hinaus, bis zu vier je Stunde. Jetzt kommt eine Meldung, wenn die Schwelle unterschritten ist, und eine Entwarnung, wenn 10 % mehr als die Schwelle frei sind.
+- **Ruhe nach dem Hochfahren:** Direkt nach einem Neustart des LoxBerry meldete das Plugin „Docker läuft nicht“ oder „Container laufen nicht“, obwohl beide noch starteten. In den ersten fünf Minuten nach dem Hochfahren, und nachdem Docker nach mindestens drei Minuten Ausfall wieder antwortet, meldet es jetzt nur fehlende Container und knappen Platz. Eine Störung, die schon vor dem Neustart gemeldet war, wird danach nicht noch einmal gemeldet.
+- **Ein einzelner Neustart ist keine Neustartschleife:** Bisher genügte ein einziger selbsttätiger Neustart eines Containers in der letzten Minute. Jetzt zählt nur noch die eingestellte Zahl von Neustarts je Stunde, auch für den Wert `status/schleife` an Loxone. Neustarts während des Hochfahrens zählen nicht mit.
+- **Nur überwachte Container werden gemeldet:** Ist eine Wachliste eingestellt, meldete das Plugin trotzdem auch andere Container, die ihren Healthcheck nicht bestanden oder ständig neu starteten. War ein solcher Container vor der Aktualisierung auf diese Fassung gemeldet, kommt dafür keine Entwarnung. Die Werte an Loxone zählen weiterhin alle Container.
+- **Eine verpasste Antwort von Docker ist noch keine Störung:** Gemeldet wird erst, wenn Docker drei Minuten lang nicht antwortet. Das ist dieselbe Regel wie im Healthcheck.
+- **Mehrere Störungen zugleich:** Bisher meldete das Plugin nur die schwerste. Fehlte ein überwachter Container dauerhaft, blieben ein knapper Speicherplatz oder der Ausfall eines zweiten Containers stumm. Jetzt wird jede Störung einmal gemeldet. Fällt Docker aus, während schon ein Container gemeldet ist, wird der Container danach nicht noch einmal gemeldet. Die Entwarnung kommt, wenn alles behoben ist.
+- **Portainer neu anlegen und aktualisieren ohne Fehlalarm:** Solange das Plugin seinen Portainer selbst anhält und ersetzt, meldet es ihn nicht als fehlend oder ausgefallen.
+- **Störungen an Containern gelten erst nach zwei Durchläufen:** Ein Container, der gerade von Hand neu gestartet wird, löst keine Meldung mehr aus. Kommt zu einer gemeldeten Störung vorübergehend eine zweite hinzu, wird die erste danach nicht wiederholt. Wer die Überwachung eines gemeldeten Containers oder des Speicherplatzes ausschaltet, bekommt dafür keine Entwarnung.
+- **Ansagen und SignalBot:** Die Entwarnung kommt nur auf dem Weg, auf dem auch die Störung gemeldet wurde. Bisher kam sie auch dann, wenn der Haken für die Störung nicht gesetzt war. Tritt dieselbe Störung nach einer Entwarnung bald wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus. Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus.
+- **SignalBot ohne Broker:** Ist der MQTT-Broker gerade nicht erreichbar, holt das Plugin die Meldung nach, sobald er wieder da ist, auch die Entwarnung. Bisher ging sie verloren.
+- **Behoben – Speicherkarte voll:** Ist auf der Speicherkarte kein Platz mehr, meldet das Plugin Störungen und den knappen Speicherplatz jetzt trotzdem, und zwar einmal. Bisher blieb es dann ganz stumm. Der Healthcheck meldet dabei weiterhin einen Fehler, weil der Stand nicht mehr gespeichert wird.
+- **Stromausfall, während eine Meldung hinausgeht:** Danach kommt sie auf keinem Weg doppelt, und auf den übrigen Wegen fehlt sie nicht. Dasselbe gilt für „wieder in Ordnung“.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+- **LoxBerry-Benachrichtigung geht nicht mehr verloren:** Nimmt der Webserver des LoxBerry sie gerade nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin später erneut. Sie zählt im LoxBerry jetzt als Meldung dieses Plugins; bisher zählte sie als Meldung des Systems. Danach richtet sich, ob der LoxBerry dazu eine E-Mail schickt.
 
 ## Neu in 1.3.37
 
@@ -625,7 +642,7 @@ an und überschreibt nichts, zweimal importiert hieß bisher doppelte Objekte.
   flackerte bisher zwischen 0 und 1 — und die in der Anleitung empfohlene
   Einschaltverzögerung von 300 s verschluckte genau diesen Fall. Gezählt wird
   jetzt der Zuwachs von `RestartCount` in einem gleitenden Fenster von einer
-  Stunde, ergänzt um „läuft seit unter einer Minute bei RestartCount > 0".
+  Stunde, bis 1.3.37 ergänzt um „läuft seit unter einer Minute bei RestartCount > 0".
   Ein Neustart von Hand erhöht diesen Zähler **nicht** — am 06.09.2026 am
   Gerät nachgemessen (Tabelle *Am Gerät gemessen*). Die Grenze ist
   einstellbar, die Vorgabe 3.
